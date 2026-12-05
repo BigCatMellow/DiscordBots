@@ -1,1 +1,2 @@
 discord.py[voice]==2.7.1
+yt-dlp>=2026.11.23

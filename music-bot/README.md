@@ -9,14 +9,18 @@ web server. Only play audio you are authorized to share.
 
 - Local MP3, FLAC, WAV, OGG, Opus, M4A and AAC library, recursive search by filename.
 - Operator-configured HTTP(S) direct audio streams (e.g. permitted internet radio).
+- YouTube: `/music youtube <search or link>` plays one video via yt-dlp. Only
+  single-video youtube.com / youtu.be links are accepted (no playlists, live
+  streams or videos over 3 hours); input is reduced to a validated video ID
+  before reaching yt-dlp. Streaming outside YouTube's player is against
+  YouTube's terms of service; use at your own risk.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are
   registered only in the configured guild. Idle disconnect after 3 minutes.
 - systemd user service and restart-on-failure; no token in repository.
 
-Not yet implemented: arbitrary online song search, Spotify/YouTube/Apple Music
-playback, playlists/history, persistent queue, buttons, EQ, crossfade, automatic
+Not yet implemented: Spotify/Apple Music playback, YouTube playlists, playlists/history, persistent queue, buttons, EQ, crossfade, automatic
 recommendations or radio discovery. Queue is in memory, and restart clears it.
 Network streams are operator-trusted, not user-submitted URLs. Live Discord
 voice playback needs a real token and a manual smoke test.
@@ -51,8 +55,6 @@ mkdir -p music
 nano .env
 ```
 
-Until the implementation PR is merged, use the music-bot-v1 branch
-(`git switch music-bot-v1` immediately after cloning and before entering music-bot).
 Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env. Keep the file private.
 Put authorized audio into music/ or set MUSIC_DIR to an absolute library path.
 Optional: copy streams.example.json to streams.json and replace the example
@@ -89,6 +91,9 @@ sudo loginctl enable-linger "$USER"
 systemctl --user status music-bot
 ```
 
+The service upgrades yt-dlp each time it starts. If YouTube playback stops
+working, run `systemctl --user restart music-bot` to pull the latest yt-dlp.
+
 Inspect logs with `journalctl --user -u music-bot -n 100 --no-pager`.
 Disable automatic suspend in Mint's power settings. If supported, configure
 BIOS power recovery separately. Stop with `systemctl --user stop music-bot`.
@@ -99,7 +104,7 @@ service: disable --now it, remove its unit file and daemon-reload.
 ## Security and operational boundaries
 
 The owner controls the music directory and stream configuration. No arbitrary
-URLs, remote command execution, file uploads, listening/recording, public
+URLs (YouTube input is restricted to single-video IDs), remote command execution, file uploads, listening/recording, public
 dashboard, or external music-account credentials. Do not share the bot token;
 rotate it in the developer portal if leaked. Only invite the bot to your
 intended server. Music title matching is deterministic and refuses ambiguity.

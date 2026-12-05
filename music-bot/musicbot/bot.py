@@ -10,12 +10,35 @@ import discord
 from discord import app_commands
 from .catalog import Track, load_catalog, local_path, search
 from .queue import Playlist
+from . import youtube
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
 
 def label(track: Track) -> str:
     return discord.utils.escape_markdown(track.title[:85])
+
+class PipedAudio(discord.FFmpegPCMAudio):
+    """FFmpeg reading from a helper process (yt-dlp); cleanup also stops the helper."""
+    def __init__(self, helper, **kwargs):
+        self.helper = helper
+        super().__init__(helper.stdout, pipe=True, **kwargs)
+
+    def cleanup(self):
+        try:
+            super().cleanup()
+        finally:
+            stop_helper(self.helper)
+
+def stop_helper(proc):
+    if proc.poll() is None:
+        proc.kill()
+    try:
+        proc.wait(timeout=5)
+    except Exception:
+        pass
+    if proc.stdout:
+        proc.stdout.close()
 
 class Player:
     def __init__(self, root: Path):
@@ -45,17 +68,26 @@ class Player:
             generation = self.generation
             self.skipping = False
             audio = None
+            helper = None
             try:
-                if track.remote:
+                if track.youtube:
+                    helper = youtube.open_stream(track)
+                    audio = discord.PCMVolumeTransformer(
+                        PipedAudio(helper, before_options="-protocol_whitelist pipe,fd", options="-vn -sn -dn"),
+                        volume=self.volume,
+                    )
+                    helper = None
+                elif track.remote:
                     source = track.source
                     before = "-nostdin -rw_timeout 15000000 -protocol_whitelist http,https,tcp,tls,crypto"
                 else:
                     source = str(local_path(self.root, track.source))
                     before = "-nostdin -protocol_whitelist file,pipe"
-                audio = discord.PCMVolumeTransformer(
-                    discord.FFmpegPCMAudio(source, before_options=before, options="-vn -sn -dn"),
-                    volume=self.volume,
-                )
+                if audio is None:
+                    audio = discord.PCMVolumeTransformer(
+                        discord.FFmpegPCMAudio(source, before_options=before, options="-vn -sn -dn"),
+                        volume=self.volume,
+                    )
                 loop = asyncio.get_running_loop()
 
                 def finished(error, token=generation):
@@ -70,6 +102,8 @@ class Player:
                 log.info("Started track")
                 return
             except Exception:
+                if helper is not None:
+                    stop_helper(helper)
                 if audio is not None:
                     audio.cleanup()
                 log.exception("Unable to start track; advancing")
@@ -187,6 +221,22 @@ class MusicCommands(app_commands.Group):
             return await self.reply(interaction, "No matches. Try /music search.")
         if len(matches) > 1:
             return await self.reply(interaction, "Multiple matches. Enter a more specific title:\n" + "\n".join(label(t) for t in matches[:10]))
+        await self.enqueue(interaction, matches[0])
+
+    @app_commands.command(description="Play or queue a YouTube video by search or link")
+    async def youtube(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 200]):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            self.voice(interaction)
+            track = await asyncio.wait_for(asyncio.to_thread(youtube.resolve, query), timeout=30)
+        except ValueError as exc:
+            return await self.reply(interaction, str(exc))
+        except Exception:
+            log.exception("YouTube lookup failed")
+            return await self.reply(interaction, "YouTube lookup failed. Try again later.")
+        await self.enqueue(interaction, track)
+
+    async def enqueue(self, interaction, track):
         p = self.bot.player
         async with p.lock:
             try:
@@ -200,13 +250,13 @@ class MusicCommands(app_commands.Group):
                 if vc is not None:
                     await vc.disconnect(force=True)
                 vc = await channel.connect(timeout=20, self_deaf=True)
-            p.queue.enqueue(matches[0])
+            p.queue.enqueue(track)
             if p.queue.current is None:
                 p.start_next(vc)
                 if p.queue.current is None:
                     return await self.reply(interaction, "Could not start playback; check server logs.")
                 return await self.reply(interaction, "Now playing: " + label(p.queue.current))
-            await self.reply(interaction, "Queued: " + label(matches[0]))
+            await self.reply(interaction, "Queued: " + label(track))
 
     @app_commands.command(description="Show the current track and upcoming queue")
     async def queue(self, interaction: discord.Interaction):
