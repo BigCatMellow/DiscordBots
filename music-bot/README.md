@@ -1,0 +1,116 @@
+# Discord Music Bot v0.1
+
+A single-server, self-hosted Discord music bot for Linux Mint 22.x / Python 3.12.
+Uses discord.py 2.7.1 (DAVE voice encryption support) and FFmpeg, no Java or
+Lavalink required for this version. No inbound ports, subscription or public
+web server. Only play audio you are authorized to share.
+
+## Implemented
+
+- Local MP3, FLAC, WAV, OGG, Opus, M4A and AAC library, recursive search by filename.
+- Operator-configured HTTP(S) direct audio streams (e.g. permitted internet radio).
+- Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
+  shuffle, repeat, volume, leave, search, queue and administrator rescan.
+- Controls require the user's voice channel to match the bot's; commands are
+  registered only in the configured guild. Idle disconnect after 3 minutes.
+- systemd user service and restart-on-failure; no token in repository.
+
+Not yet implemented: arbitrary online song search, Spotify/YouTube/Apple Music
+playback, playlists/history, persistent queue, buttons, EQ, crossfade, automatic
+recommendations or radio discovery. Queue is in memory, and restart clears it.
+Network streams are operator-trusted, not user-submitted URLs. Live Discord
+voice playback needs a real token and a manual smoke test.
+
+## 1. Create Discord application
+
+1. Visit https://discord.com/developers/applications and create an application.
+2. Open Bot, reset/copy its token into the local .env only. Never share it.
+3. Under Installation use Guild Install with bot and applications.commands
+   scopes; grant View Channels, Send Messages, Connect and Speak. Do not grant
+   Administrator. Install it into your intended Discord server.
+4. Enable Developer Mode in Discord settings and copy your server ID.
+   No privileged intents are required. Allow outbound HTTPS and voice UDP;
+   no router port forwarding is needed.
+
+## 2. Install on Linux Mint
+
+Run these on the Dell under a normal, dedicated Linux user account.
+The systemd sample expects the checkout at ~/DiscordBots.
+
+```sh
+sudo apt update
+sudo apt install git python3 python3-venv ffmpeg libopus0
+cd ~
+git clone https://github.com/BigCatMellow/DiscordBots.git
+cd DiscordBots/music-bot
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+cp .env.example .env
+chmod 600 .env
+mkdir -p music
+nano .env
+```
+
+Until the implementation PR is merged, use the music-bot-v1 branch
+(`git switch music-bot-v1` immediately after cloning and before entering music-bot).
+Set DISCORD_TOKEN and DISCORD_GUILD_ID in .env. Keep the file private.
+Put authorized audio into music/ or set MUSIC_DIR to an absolute library path.
+Optional: copy streams.example.json to streams.json and replace the example
+with trusted direct audio URLs for stations that permit your use. Do not put
+secrets in stream URLs or give untrusted users access to the config/library.
+FFmpeg will read operator-controlled input; do not point at untrusted playlists
+or untrusted files. No network streams are enabled by default.
+
+## 3. Test interactively
+
+```sh
+.venv/bin/python -m unittest discover -s tests -v
+set -a
+. ./.env
+set +a
+.venv/bin/python -m musicbot.bot
+```
+
+Use shell-compatible values in .env (quote paths containing spaces).
+In Discord, join a regular voice channel and run /music search followed by
+/music play with a unique title. Check that audio is audible, queue two songs,
+test skip/pause/resume/repeat/volume, confirm a user in another channel cannot
+control playback, then leave and verify the bot disconnects. Ctrl+C stops the
+foreground process. Do not run foreground and systemd instances simultaneously.
+
+## 4. Start automatically
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp deploy/music-bot.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now music-bot
+sudo loginctl enable-linger "$USER"
+systemctl --user status music-bot
+```
+
+Inspect logs with `journalctl --user -u music-bot -n 100 --no-pager`.
+Disable automatic suspend in Mint's power settings. If supported, configure
+BIOS power recovery separately. Stop with `systemctl --user stop music-bot`.
+After a reviewed update, stop the service, pull the intended branch, reinstall
+requirements, run tests, and restart. Do not overwrite .env. To uninstall the
+service: disable --now it, remove its unit file and daemon-reload.
+
+## Security and operational boundaries
+
+The owner controls the music directory and stream configuration. No arbitrary
+URLs, remote command execution, file uploads, listening/recording, public
+dashboard, or external music-account credentials. Do not share the bot token;
+rotate it in the developer portal if leaked. Only invite the bot to your
+intended server. Music title matching is deterministic and refuses ambiguity.
+Logs are local. For multiple servers or more complex online sources, add
+explicit source adapters and isolated per-guild state, rather than opening
+arbitrary FFmpeg input to Discord users.
+
+## Development roadmap
+
+1. Complete real Discord voice and reboot smoke tests on the Dell.
+2. Add interactive player controls and persistent favorites/playlists.
+3. Evaluate permitted online music source adapters, with reliability and
+   platform restrictions documented before enabling them.
+4. Consider Lavalink if multi-guild playback or heavier audio features justify it.
