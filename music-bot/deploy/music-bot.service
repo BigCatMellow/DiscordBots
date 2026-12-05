@@ -7,6 +7,8 @@ After=network-online.target
 Type=simple
 WorkingDirectory=%h/DiscordBots/music-bot
 EnvironmentFile=%h/DiscordBots/music-bot/.env
+# Keep yt-dlp current: YouTube changes often break older versions. Failure is non-fatal.
+ExecStartPre=-%h/DiscordBots/music-bot/.venv/bin/python -m pip install -q --disable-pip-version-check -U yt-dlp
 ExecStart=%h/DiscordBots/music-bot/.venv/bin/python -m musicbot.bot
 Restart=on-failure
 RestartSec=15

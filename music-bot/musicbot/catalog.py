@@ -11,6 +11,7 @@ class Track:
     title: str
     source: str
     remote: bool = False
+    youtube: bool = False
 
 def local_path(root: Path, source: str) -> Path:
     root = root.resolve()
