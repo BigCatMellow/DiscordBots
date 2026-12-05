@@ -1,0 +1,17 @@
+[Unit]
+Description=Discord music bot
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/DiscordBots/music-bot
+EnvironmentFile=%h/DiscordBots/music-bot/.env
+ExecStart=%h/DiscordBots/music-bot/.venv/bin/python -m musicbot.bot
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target
