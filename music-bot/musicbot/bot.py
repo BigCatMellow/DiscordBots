@@ -15,7 +15,7 @@ log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
 
 def label(track: Track) -> str:
-    return discord.utils.escape_markdown(track.title[:160])
+    return discord.utils.escape_markdown(track.title[:85])
 
 class Player:
     def __init__(self, root: Path):

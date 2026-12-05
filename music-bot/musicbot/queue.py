@@ -18,7 +18,7 @@ class Playlist:
         if completed and self.current:
             if self.repeat == "track":
                 return self.current
-            if self.repeat == "queue" and len(self.pending) < self.capacity:
+            if self.repeat == "queue":
                 self.pending.append(self.current)
         self.current = self.pending.popleft() if self.pending else None
         return self.current

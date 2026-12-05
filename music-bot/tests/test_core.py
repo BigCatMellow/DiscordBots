@@ -67,3 +67,12 @@ class QueueTests(unittest.TestCase):
         self.q.enqueue(self.b)
         self.q.shuffle()
         self.assertCountEqual(self.q.pending, [self.a, self.b])
+
+    def test_repeat_full_queue_preserves_current(self):
+        self.q.enqueue(self.a)
+        self.q.advance()
+        self.q.enqueue(self.b)
+        self.q.enqueue(self.b)
+        self.q.repeat = "queue"
+        self.assertEqual(self.q.advance(True), self.b)
+        self.assertEqual(list(self.q.pending), [self.b, self.a])
