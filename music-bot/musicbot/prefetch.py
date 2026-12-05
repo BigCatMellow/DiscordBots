@@ -12,13 +12,16 @@ log = logging.getLogger("musicbot.prefetch")
 
 
 class Prefetcher:
-    def __init__(self, directory: Path, window: int = 10, concurrency: int = 2, timeout: float = 300):
+    def __init__(self, directory: Path, window: int = 10, concurrency: int = 2, timeout: float = 300,
+                 keep_recent: int = 3):
         self.dir = directory.expanduser().resolve()
         self.window = window
         self.timeout = timeout
         self.sem = asyncio.Semaphore(concurrency)
         self.tasks: dict[str, asyncio.Task] = {}
         self.ready: dict[str, Path] = {}
+        self.keep_recent = keep_recent
+        self.recent: list[str] = []  # oldest first
 
     def start(self):
         """Create the cache directory and remove leftovers from a previous run."""
@@ -31,10 +34,15 @@ class Prefetcher:
         path = self.ready.get(youtube.video_id_of(track)) if track.youtube else None
         return path if path and path.is_file() else None
 
-    def sync(self, tracks):
-        """Keep downloads for the first `window` YouTube tracks; drop everything else."""
+    def sync(self, current, pending):
+        """Download the next `window` queued YouTube tracks.
+
+        The current track is never downloaded (it already streams or plays from
+        cache); its file is kept while playing. Files of the last `keep_recent`
+        played tracks are kept so replays start instantly; the rest are deleted.
+        """
         ids = []
-        for track in tracks:
+        for track in pending:
             if track is None or not track.youtube:
                 continue
             vid = youtube.video_id_of(track)
@@ -42,11 +50,19 @@ class Prefetcher:
                 ids.append(vid)
             if len(ids) >= self.window:
                 break
-        keep = set(ids)
+        want = set(ids)
+        cur = youtube.video_id_of(current) if current is not None and current.youtube else None
         for vid, task in list(self.tasks.items()):
-            if vid not in keep:
+            if vid not in want:
                 task.cancel()
                 del self.tasks[vid]
+        for vid in list(self.ready):
+            if vid not in want and vid != cur and vid not in self.recent:
+                self.recent.append(vid)
+        self.recent = [v for v in self.recent if v not in want and v != cur]
+        while len(self.recent) > self.keep_recent:
+            self.recent.pop(0)
+        keep = want | {cur} | set(self.recent)
         for vid, path in list(self.ready.items()):
             if vid not in keep:
                 path.unlink(missing_ok=True)

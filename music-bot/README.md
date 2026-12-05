@@ -15,9 +15,10 @@ web server. Only play audio you are authorized to share.
   before reaching yt-dlp. Streaming outside YouTube's player is against
   YouTube's terms of service; use at your own risk.
 - Queued YouTube tracks are downloaded ahead (next 10, two at a time) into
-  CACHE_DIR (default ./cache) and played from disk; a track not yet downloaded
-  streams instead. Files are deleted once they leave the queue, and the cache
-  is cleared on start. `/music play` also accepts YouTube links.
+  CACHE_DIR (default ./cache) and played from disk. A track played with nothing
+  ahead of it, or not yet downloaded, streams immediately instead. Files of the
+  last 3 played tracks are kept for instant replays; older ones are deleted,
+  and the cache is cleared on start. `/music play` also accepts YouTube links.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are

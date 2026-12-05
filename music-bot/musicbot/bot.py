@@ -61,7 +61,7 @@ class Player:
 
     def refresh_cache(self):
         if self.cache:
-            self.cache.sync([self.queue.current, *self.queue.pending])
+            self.cache.sync(self.queue.current, self.queue.pending)
 
     def start_next(self, vc: discord.VoiceClient, completed=False):
         """Called only under lock. Generation rejects old playback callbacks."""
