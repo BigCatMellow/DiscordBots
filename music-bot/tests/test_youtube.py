@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import unittest
+import unittest.mock
 from unittest.mock import MagicMock, patch
 
 from musicbot import youtube
@@ -114,3 +115,15 @@ class LiveTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RoutingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_play_routes_links_to_youtube(self):
+        from pathlib import Path
+        from musicbot.bot import MusicBot, MusicCommands
+        group = MusicCommands(MusicBot(123, Path("music"), Path("streams.json"), 180))
+        interaction = MagicMock()
+        interaction.response.defer = unittest.mock.AsyncMock()
+        with patch.object(MusicCommands, "play_youtube", new=unittest.mock.AsyncMock()) as yt:
+            await group.play.callback(group, interaction, f"https://youtu.be/{VID}?si=x")
+        yt.assert_awaited_once()

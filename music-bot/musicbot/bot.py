@@ -11,6 +11,7 @@ from discord import app_commands
 from .catalog import Track, load_catalog, local_path, search
 from .queue import Playlist
 from . import youtube
+from .prefetch import Prefetcher
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -41,8 +42,9 @@ def stop_helper(proc):
         proc.stdout.close()
 
 class Player:
-    def __init__(self, root: Path):
+    def __init__(self, root: Path, cache: Prefetcher | None = None):
         self.root = root
+        self.cache = cache
         self.queue = Playlist()
         self.lock = asyncio.Lock()
         self.volume = 0.60
@@ -55,12 +57,18 @@ class Player:
         self.skipping = False
         self.queue.clear()
         self.idle_since = time.monotonic()
+        self.refresh_cache()
+
+    def refresh_cache(self):
+        if self.cache:
+            self.cache.sync(self.queue.current, self.queue.pending)
 
     def start_next(self, vc: discord.VoiceClient, completed=False):
         """Called only under lock. Generation rejects old playback callbacks."""
         while True:
             track = self.queue.advance(completed)
             completed = False
+            self.refresh_cache()
             if track is None:
                 self.idle_since = time.monotonic()
                 return
@@ -70,7 +78,11 @@ class Player:
             audio = None
             helper = None
             try:
-                if track.youtube:
+                cached = self.cache.path_for(track) if self.cache and track.youtube else None
+                if cached:
+                    source = str(cached)
+                    before = "-nostdin -protocol_whitelist file,pipe"
+                elif track.youtube:
                     helper = youtube.open_stream(track)
                     audio = discord.PCMVolumeTransformer(
                         PipedAudio(helper, before_options="-protocol_whitelist pipe,fd", options="-vn -sn -dn"),
@@ -99,7 +111,7 @@ class Player:
                         pass
 
                 vc.play(audio, after=finished, bitrate=128)
-                log.info("Started track")
+                log.info("Started track%s", " (prefetched)" if cached else " (streaming)" if track.youtube else "")
                 return
             except Exception:
                 if helper is not None:
@@ -120,7 +132,7 @@ class Player:
             self.start_next(vc, completed=not self.skipping and error is None)
 
 class MusicBot(discord.Client):
-    def __init__(self, guild_id, root, streams, idle_seconds):
+    def __init__(self, guild_id, root, streams, idle_seconds, cache_dir=Path("./cache")):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
@@ -129,13 +141,14 @@ class MusicBot(discord.Client):
         self.root = root
         self.streams = streams
         self.idle_seconds = idle_seconds
-        self.player = Player(root)
+        self.player = Player(root, Prefetcher(cache_dir))
         self.catalog = []
         self.tree = app_commands.CommandTree(self)
         self.watchdog = None
 
     async def setup_hook(self):
         self.catalog = await asyncio.to_thread(load_catalog, self.root, self.streams)
+        await asyncio.to_thread(self.player.cache.start)
         self.tree.add_command(MusicCommands(self), guild=self.target)
         synced = await self.tree.sync(guild=self.target)
         log.info("Synced %s guild command groups; %s tracks", len(synced), len(self.catalog))
@@ -210,12 +223,16 @@ class MusicCommands(app_commands.Group):
 
     @app_commands.command(name="search", description="Find tracks or configured radio stations")
     async def find(self, interaction: discord.Interaction, query: str):
+        if query.strip().lower().startswith(("http://", "https://")):
+            return await self.reply(interaction, "Search is for your music library. For links use /music play or /music youtube.")
         matches = search(self.bot.catalog, query)
         await self.reply(interaction, "\n".join(label(t) for t in matches[:10]) or "No matching tracks.")
 
-    @app_commands.command(description="Play or queue a library track or configured station")
+    @app_commands.command(description="Play a library track, station, or YouTube link")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if query.strip().lower().startswith(("http://", "https://")):
+            return await self.play_youtube(interaction, query)
         matches = search(self.bot.catalog, query)
         if not matches:
             return await self.reply(interaction, "No matches. Try /music search.")
@@ -226,6 +243,9 @@ class MusicCommands(app_commands.Group):
     @app_commands.command(description="Play or queue a YouTube video by search or link")
     async def youtube(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 200]):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        await self.play_youtube(interaction, query)
+
+    async def play_youtube(self, interaction, query):
         try:
             self.voice(interaction)
             track = await asyncio.wait_for(asyncio.to_thread(youtube.resolve, query), timeout=30)
@@ -251,6 +271,7 @@ class MusicCommands(app_commands.Group):
                     await vc.disconnect(force=True)
                 vc = await channel.connect(timeout=20, self_deaf=True)
             p.queue.enqueue(track)
+            p.refresh_cache()
             if p.queue.current is None:
                 p.start_next(vc)
                 if p.queue.current is None:
@@ -292,6 +313,7 @@ class MusicCommands(app_commands.Group):
                 await vc.disconnect(force=True)
             elif action == "shuffle":
                 p.queue.shuffle()
+                p.refresh_cache()
             elif action == "repeat":
                 p.queue.repeat = value
             elif action == "volume":
@@ -357,7 +379,8 @@ def main():
     root = Path(os.environ.get("MUSIC_DIR", "./music")).expanduser().resolve()
     root.mkdir(parents=True, exist_ok=True)
     streams = Path(os.environ.get("STREAMS_FILE", "./streams.json")).expanduser().resolve()
-    MusicBot(guild_id, root, streams, idle).run(token, log_handler=None)
+    cache_dir = Path(os.environ.get("CACHE_DIR", "./cache")).expanduser().resolve()
+    MusicBot(guild_id, root, streams, idle, cache_dir).run(token, log_handler=None)
 
 if __name__ == "__main__":
     main()
