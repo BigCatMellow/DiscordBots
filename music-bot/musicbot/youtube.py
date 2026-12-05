@@ -7,6 +7,8 @@ from urllib.parse import parse_qs, urlsplit
 from .catalog import Track
 
 VIDEO_ID = re.compile(r"[A-Za-z0-9_-]{11}")
+PLAYLIST_ID = re.compile(r"[A-Za-z0-9_-]{10,64}")
+MAX_PLAYLIST = 50
 HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 MAX_SECONDS = 3 * 60 * 60
 
@@ -15,6 +17,19 @@ def watch_url(video_id: str) -> str:
     if not VIDEO_ID.fullmatch(video_id):
         raise ValueError("Invalid YouTube video ID")
     return "https://www.youtube.com/watch?v=" + video_id
+
+
+def playlist_id_from_url(text: str) -> str | None:
+    """Return the list ID for a youtube.com/playlist link, else None."""
+    parts = urlsplit(text.strip())
+    if parts.scheme not in ("http", "https") or (parts.hostname or "").lower() not in HOSTS:
+        return None
+    if parts.username or parts.password or parts.port or parts.path.rstrip("/") != "/playlist":
+        return None
+    candidate = (parse_qs(parts.query).get("list") or [""])[0]
+    if not PLAYLIST_ID.fullmatch(candidate):
+        raise ValueError("That YouTube playlist link has no valid playlist ID.")
+    return candidate
 
 
 def video_id_from_url(text: str) -> str | None:
@@ -64,6 +79,47 @@ def resolve(query: str) -> Track:
     if (info.get("duration") or 0) > MAX_SECONDS:
         raise ValueError("Videos longer than 3 hours are not supported.")
     return Track(str(info.get("title") or info["id"]), watch_url(info["id"]), remote=True, youtube=True)
+
+
+def _flat_tracks(url: str, limit: int) -> list[Track]:
+    import yt_dlp
+
+    opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
+            "playlistend": limit, "skip_download": True}
+    with yt_dlp.YoutubeDL(opts) as ydl:
+        info = ydl.extract_info(url, download=False)
+    tracks = []
+    for entry in (info or {}).get("entries") or []:
+        vid = str((entry or {}).get("id", ""))
+        if not VIDEO_ID.fullmatch(vid) or entry.get("live_status") == "is_live":
+            continue
+        if (entry.get("duration") or 0) > MAX_SECONDS:
+            continue
+        tracks.append(Track(str(entry.get("title") or vid), watch_url(vid), remote=True, youtube=True))
+        if len(tracks) >= limit:
+            break
+    return tracks
+
+
+def resolve_many(query: str, limit: int = MAX_PLAYLIST) -> list[Track]:
+    """Blocking: a playlist link yields up to `limit` tracks; anything else one track."""
+    list_id = playlist_id_from_url(query)
+    if list_id:
+        tracks = _flat_tracks("https://www.youtube.com/playlist?list=" + list_id, limit)
+        if not tracks:
+            raise ValueError("That playlist has no playable videos.")
+        return tracks
+    return [resolve(query)]
+
+
+def related(track: Track, exclude: set[str], limit: int = 25) -> Track | None:
+    """Blocking: first video from YouTube's mix for this track not in `exclude`."""
+    vid = video_id_of(track)
+    url = f"https://www.youtube.com/watch?v={vid}&list=RD{vid}"
+    for candidate in _flat_tracks(url, limit):
+        if video_id_of(candidate) not in exclude and video_id_of(candidate) != vid:
+            return candidate
+    return None
 
 
 def video_id_of(track: Track) -> str:

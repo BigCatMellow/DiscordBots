@@ -18,15 +18,27 @@ web server. Only play audio you are authorized to share.
   CACHE_DIR (default ./cache) and played from disk. A track played with nothing
   ahead of it, or not yet downloaded, streams immediately instead. Files of the
   last 3 played tracks are kept for instant replays; older ones are deleted,
-  and the cache is cleared on start. `/music play` also accepts YouTube links.
+  and the cache is cleared on start.
+- YouTube playlists: `/music play` or `/music youtube` with a
+  youtube.com/playlist link queues up to 50 videos.
+- Now-playing message with buttons (pause/resume, skip, stop, shuffle, queue),
+  posted in the channel where music was last requested.
+- Queue editing: `/music remove`, `/music move`, `/music jump`.
+- Saved playlists: `/music save`, `/music load`, `/music playlists`,
+  `/music delete-playlist` (stored in PLAYLISTS_FILE, default ./playlists.json).
+- Autoplay: `/music autoplay on` keeps playing related YouTube songs when the
+  queue runs out.
+- Queue survives restarts (STATE_FILE, default ./state.json). After a restart
+  the bot rejoins its last voice channel and resumes if anyone is in it.
+- Lyrics: `/music lyrics` for the current song (or `song:` to name one), from
+  lrclib.net; only the song title is sent. `/music play` also accepts YouTube links.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are
   registered only in the configured guild. Idle disconnect after 3 minutes.
 - systemd user service and restart-on-failure; no token in repository.
 
-Not yet implemented: Spotify/Apple Music playback, YouTube playlists, playlists/history, persistent queue, buttons, EQ, crossfade, automatic
-recommendations or radio discovery. Queue is in memory, and restart clears it.
+Not yet implemented: Spotify/Apple Music playback, EQ, crossfade.
 Network streams are operator-trusted, not user-submitted URLs. Live Discord
 voice playback needs a real token and a manual smoke test.
 
