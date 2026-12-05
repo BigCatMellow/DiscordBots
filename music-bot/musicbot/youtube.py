@@ -66,9 +66,15 @@ def resolve(query: str) -> Track:
     return Track(str(info.get("title") or info["id"]), watch_url(info["id"]), remote=True, youtube=True)
 
 
+def video_id_of(track: Track) -> str:
+    vid = (parse_qs(urlsplit(track.source).query).get("v") or [""])[0]
+    watch_url(vid)  # validates
+    return vid
+
+
 def open_stream(track: Track) -> subprocess.Popen:
     """Start yt-dlp writing the track's audio to stdout. Caller must terminate it."""
-    url = watch_url(urlsplit(track.source).query.removeprefix("v="))
+    url = watch_url(video_id_of(track))
     return subprocess.Popen(
         [sys.executable, "-m", "yt_dlp", "-q", "--no-warnings", "--no-playlist",
          "-f", "bestaudio/best", "-o", "-", "--", url],
