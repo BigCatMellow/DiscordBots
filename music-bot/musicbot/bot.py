@@ -19,6 +19,18 @@ from .state import Playlists, dump_track, load_tracks, read_json, write_json
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
+INSTRUCTIONS = """**🎵 Music requests**
+Join a voice channel, then type a song name or paste a YouTube link here. Your message is turned into a request and removed.
+
+**Commands** (type `/music` to see them all)
+• `/music play <song or link>` · `/music youtube <search>` — also accepts YouTube playlist links
+• `/music queue` · `/music skip` · `/music pause` · `/music resume` · `/music stop` · `/music leave`
+• `/music remove <#>` · `/music move <#> <to>` · `/music jump <#>` · `/music shuffle`
+• `/music repeat off|track|queue` · `/music volume <0-100>` · `/music autoplay on|off`
+• `/music save <name>` · `/music load <name>` · `/music playlists` · `/music delete-playlist <name>`
+• `/music lyrics` — lyrics for the current song
+
+Buttons on the *Now playing* message: ⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
 
 def label(track: Track) -> str:
     return discord.utils.escape_markdown(track.title[:85])
@@ -180,10 +192,14 @@ class Player:
 
 class MusicBot(discord.Client):
     def __init__(self, guild_id, root, streams, idle_seconds, cache_dir=Path("./cache"),
-                 state_file=Path("./state.json"), playlists_file=Path("./playlists.json")):
+                 state_file=Path("./state.json"), playlists_file=Path("./playlists.json"), message_content=True):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
+        # Request channel: plain messages become song requests (privileged intent, enable in the portal).
+        intents.guild_messages = message_content
+        intents.message_content = message_content
+        self.reads_messages = message_content
         super().__init__(intents=intents, allowed_mentions=NO_MENTIONS)
         self.target = discord.Object(id=guild_id)
         self.root = root
@@ -202,6 +218,7 @@ class MusicBot(discord.Client):
         self.resumed = False
         self.voice_channel_id = None
         self.text_channel_id = None
+        self.request_channel_id = None
         self.now_message = None
         self.announce_lock = asyncio.Lock()
 
@@ -231,6 +248,7 @@ class MusicBot(discord.Client):
             "autoplay": self.player.autoplay,
             "voice_channel_id": self.voice_channel_id,
             "text_channel_id": self.text_channel_id,
+            "request_channel_id": self.request_channel_id,
         }
         try:
             write_json(self.state_file, data)
@@ -249,7 +267,7 @@ class MusicBot(discord.Client):
         if isinstance(volume, (int, float)) and 0 <= volume <= 1:
             self.player.volume = float(volume)
         self.player.autoplay = data.get("autoplay") is True
-        for key in ("voice_channel_id", "text_channel_id"):
+        for key in ("voice_channel_id", "text_channel_id", "request_channel_id"):
             if isinstance(data.get(key), int):
                 setattr(self, key, data[key])
 
@@ -284,7 +302,8 @@ class MusicBot(discord.Client):
                     await old.delete()
                 except discord.HTTPException:
                     pass
-            channel = self.get_channel(self.text_channel_id) if self.text_channel_id else None
+            target = self.request_channel_id or self.text_channel_id
+            channel = self.get_channel(target) if target else None
             if track is None or not isinstance(channel, discord.abc.Messageable):
                 return
             q = self.player.queue
@@ -296,6 +315,30 @@ class MusicBot(discord.Client):
                 self.now_message = await channel.send(text, view=Controls(self.music_commands), allowed_mentions=NO_MENTIONS)
             except discord.HTTPException:
                 log.warning("Could not post now-playing message")
+
+    async def on_message(self, message: discord.Message):
+        if (not self.request_channel_id or message.channel.id != self.request_channel_id
+                or message.author.bot or message.guild is None or message.guild.id != self.target.id):
+            return
+        query = message.content.strip()
+        try:
+            await message.delete()
+        except discord.HTTPException:
+            pass
+        if not query:
+            return
+        try:
+            text = await self.music_commands.request(message.author, message.guild, query[:200])
+        except ValueError as exc:
+            text = str(exc)
+        except Exception:
+            log.exception("Request failed")
+            text = "Request failed. Check the server logs."
+        try:
+            await message.channel.send(f"{discord.utils.escape_markdown(message.author.display_name)}: {text}",
+                                       delete_after=15, allowed_mentions=NO_MENTIONS)
+        except discord.HTTPException:
+            pass
 
     async def idle_watchdog(self):
         await self.wait_until_ready()
@@ -390,12 +433,14 @@ class MusicCommands(app_commands.Group):
             await interaction.response.send_message(text, ephemeral=True, allowed_mentions=NO_MENTIONS, **kwargs)
 
     def voice(self, interaction):
-        member = interaction.user
+        return self.voice_of(interaction.user, interaction.guild)
+
+    def voice_of(self, member, guild):
         state = getattr(member, "voice", None)
         channel = state.channel if state else None
         if not isinstance(channel, discord.VoiceChannel):
             raise ValueError("Join a regular voice channel first.")
-        vc = interaction.guild.voice_client
+        vc = guild.voice_client
         if vc and vc.channel != channel:
             raise ValueError("Join the bot's voice channel first.")
         return channel, vc
@@ -425,33 +470,51 @@ class MusicCommands(app_commands.Group):
         await interaction.response.defer(ephemeral=True, thinking=True)
         await self.play_youtube(interaction, query)
 
+    async def lookup_youtube(self, query):
+        try:
+            return await asyncio.wait_for(asyncio.to_thread(youtube.resolve_many, query), timeout=60)
+        except ValueError:
+            raise
+        except Exception:
+            log.exception("YouTube lookup failed")
+            raise ValueError("YouTube lookup failed. Try again later.")
+
     async def play_youtube(self, interaction, query):
         try:
             self.voice(interaction)
-            tracks = await asyncio.wait_for(asyncio.to_thread(youtube.resolve_many, query), timeout=60)
+            tracks = await self.lookup_youtube(query)
         except ValueError as exc:
             return await self.reply(interaction, str(exc))
-        except Exception:
-            log.exception("YouTube lookup failed")
-            return await self.reply(interaction, "YouTube lookup failed. Try again later.")
         await self.enqueue(interaction, tracks)
 
+    async def request(self, member, guild, query) -> str:
+        """Request-channel message: links and non-library text go to YouTube."""
+        self.voice_of(member, guild)
+        matches = [] if query.lower().startswith(("http://", "https://")) else search(self.bot.catalog, query)
+        tracks = [matches[0]] if len(matches) == 1 else await self.lookup_youtube(query)
+        return await self.add_tracks(member, guild, None, tracks)
+
     async def enqueue(self, interaction, tracks):
+        try:
+            text = await self.add_tracks(interaction.user, interaction.guild, interaction.channel_id, tracks)
+        except ValueError as exc:
+            text = str(exc)
+        await self.reply(interaction, text)
+
+    async def add_tracks(self, member, guild, text_channel_id, tracks) -> str:
         p = self.bot.player
         async with p.lock:
-            try:
-                channel, vc = self.voice(interaction)
-                room = p.queue.capacity - len(p.queue.pending)
-                if room <= 0:
-                    raise ValueError("Queue is full.")
-            except ValueError as exc:
-                return await self.reply(interaction, str(exc))
+            channel, vc = self.voice_of(member, guild)
+            room = p.queue.capacity - len(p.queue.pending)
+            if room <= 0:
+                raise ValueError("Queue is full.")
             if vc is None or not vc.is_connected():
                 p.reset()
                 if vc is not None:
                     await vc.disconnect(force=True)
                 vc = await channel.connect(timeout=20, self_deaf=True)
-            self.bot.text_channel_id = interaction.channel_id
+            if text_channel_id:
+                self.bot.text_channel_id = text_channel_id
             added = tracks[:room]
             for track in added:
                 p.queue.enqueue(track)
@@ -462,9 +525,9 @@ class MusicCommands(app_commands.Group):
             if p.queue.current is None:
                 p.start_next(vc)
                 if p.queue.current is None:
-                    return await self.reply(interaction, "Could not start playback; check server logs.")
-                return await self.reply(interaction, "Now playing: " + label(p.queue.current) + more + cut)
-            await self.reply(interaction, "Queued: " + label(added[0]) + more + cut)
+                    return "Could not start playback; check server logs."
+                return "Now playing: " + label(p.queue.current) + more + cut
+            return "Queued: " + label(added[0]) + more + cut
 
     # --- queue -------------------------------------------------------------
     @app_commands.command(description="Show the current track and upcoming queue")
@@ -670,6 +733,36 @@ class MusicCommands(app_commands.Group):
         file = discord.File(io.BytesIO(text.encode()), filename="lyrics.txt")
         await self.reply(interaction, header + "Full lyrics attached.", file=file)
 
+    @app_commands.command(description="Create or choose the song request channel and pin instructions (server manager only)")
+    @app_commands.default_permissions(manage_guild=True)
+    @app_commands.checks.has_permissions(manage_guild=True)
+    async def setup(self, interaction: discord.Interaction, channel: discord.TextChannel | None = None):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        guild = interaction.guild
+        try:
+            if channel is None:
+                channel = discord.utils.get(guild.text_channels, name="music-requests") or await guild.create_text_channel(
+                    "music-requests", topic="Type a song name or YouTube link to play it. Join a voice channel first.",
+                    reason="Music bot request channel")
+            message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS)
+            pinned = True
+            try:
+                await message.pin(reason="Music bot instructions")
+            except discord.HTTPException:
+                pinned = False
+        except discord.Forbidden:
+            return await self.reply(interaction, "Missing permissions. Re-invite the bot with Manage Channels, "
+                                                 "Manage Messages, Pin Messages and Read Message History.")
+        async with self.bot.player.lock:
+            self.bot.request_channel_id = channel.id
+            self.bot.player.changed()
+        notes = []
+        if not pinned:
+            notes.append("Could not pin the instructions (needs Pin Messages).")
+        if not self.bot.reads_messages:
+            notes.append("Typed requests are off: enable Message Content Intent in the developer portal, then restart the bot.")
+        await self.reply(interaction, f"Request channel: {channel.mention}" + ("\n" + "\n".join(notes) if notes else ""))
+
     @app_commands.command(description="Rescan the music library (server manager only)")
     @app_commands.default_permissions(manage_guild=True)
     @app_commands.checks.has_permissions(manage_guild=True)
@@ -693,8 +786,14 @@ def main():
         return Path(os.environ.get(var, default)).expanduser().resolve()
     root = path("MUSIC_DIR", "./music")
     root.mkdir(parents=True, exist_ok=True)
-    MusicBot(guild_id, root, path("STREAMS_FILE", "./streams.json"), idle, path("CACHE_DIR", "./cache"),
-             path("STATE_FILE", "./state.json"), path("PLAYLISTS_FILE", "./playlists.json")).run(token, log_handler=None)
+    args = (guild_id, root, path("STREAMS_FILE", "./streams.json"), idle, path("CACHE_DIR", "./cache"),
+            path("STATE_FILE", "./state.json"), path("PLAYLISTS_FILE", "./playlists.json"))
+    try:
+        MusicBot(*args).run(token, log_handler=None)
+    except discord.PrivilegedIntentsRequired:
+        log.warning("Message Content Intent is not enabled in the developer portal; "
+                    "typed requests in the request channel are disabled")
+        MusicBot(*args, message_content=False).run(token, log_handler=None)
 
 if __name__ == "__main__":
     main()

@@ -31,7 +31,14 @@ web server. Only play audio you are authorized to share.
 - Queue survives restarts (STATE_FILE, default ./state.json). After a restart
   the bot rejoins its last voice channel and resumes if anyone is in it.
 - Lyrics: `/music lyrics` for the current song (or `song:` to name one), from
-  lrclib.net; only the song title is sent. `/music play` also accepts YouTube links.
+  lrclib.net; only the song title is sent.
+- Request channel: `/music setup` (server managers) creates #music-requests (or
+  uses a channel you pick), posts and pins instructions, and makes it the home
+  of the now-playing message. Anything typed there is queued (library match,
+  else YouTube) and the message is removed. Needs Message Content Intent enabled
+  on the Bot page of the developer portal, plus Manage Channels, Manage
+  Messages, Pin Messages and Read Message History. Without the intent the bot
+  still runs; only typed requests are disabled. `/music play` also accepts YouTube links.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are
