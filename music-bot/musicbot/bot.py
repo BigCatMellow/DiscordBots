@@ -210,12 +210,16 @@ class MusicCommands(app_commands.Group):
 
     @app_commands.command(name="search", description="Find tracks or configured radio stations")
     async def find(self, interaction: discord.Interaction, query: str):
+        if query.strip().lower().startswith(("http://", "https://")):
+            return await self.reply(interaction, "Search is for your music library. For links use /music play or /music youtube.")
         matches = search(self.bot.catalog, query)
         await self.reply(interaction, "\n".join(label(t) for t in matches[:10]) or "No matching tracks.")
 
-    @app_commands.command(description="Play or queue a library track or configured station")
+    @app_commands.command(description="Play a library track, station, or YouTube link")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        if query.strip().lower().startswith(("http://", "https://")):
+            return await self.play_youtube(interaction, query)
         matches = search(self.bot.catalog, query)
         if not matches:
             return await self.reply(interaction, "No matches. Try /music search.")
@@ -226,6 +230,9 @@ class MusicCommands(app_commands.Group):
     @app_commands.command(description="Play or queue a YouTube video by search or link")
     async def youtube(self, interaction: discord.Interaction, query: app_commands.Range[str, 1, 200]):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        await self.play_youtube(interaction, query)
+
+    async def play_youtube(self, interaction, query):
         try:
             self.voice(interaction)
             track = await asyncio.wait_for(asyncio.to_thread(youtube.resolve, query), timeout=30)
