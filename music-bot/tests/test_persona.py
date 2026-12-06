@@ -22,11 +22,23 @@ class PersonaTests(unittest.TestCase):
         self.assertEqual(persona.flavour("unknown-kind", 1, "x"), "x")
         self.assertTrue(persona.flavour("error", 1, "Queue is full.").startswith("⚠️ Queue is full."))
 
+    def test_no_immediate_repeats(self):
+        pool = persona.LINES["playing"]
+        recent = [persona.line("playing") for _ in range(len(pool) // 2)]
+        self.assertEqual(len(set(recent)), len(recent))
+
+    def test_lots_of_lines(self):
+        self.assertGreaterEqual(len(persona.LINES["playing"]), 25)
+        self.assertGreaterEqual(len(persona.LINES["queued"]), 20)
+        self.assertGreaterEqual(len(persona.LINES["error"]), 15)
+
     def test_kind_of(self):
+        self.assertEqual(persona.kind_of("📻 **lofi radio** is on\n▶️ **Now playing:** x"), "radio")
         self.assertEqual(persona.kind_of("▶️ **Now playing:** x\n-# ➕ 3 more queued"), "playing")
-        self.assertEqual(persona.kind_of("📻 **lofi radio** is on\n➕ **Queued** (#4): x"), "queued")
+        self.assertEqual(persona.kind_of("➕ **Queued** (#4): x"), "queued")
         self.assertEqual(persona.kind_of("Queue is full."), "error")
 
     def test_every_action_has_lines(self):
-        for kind in ("playing", "queued", "skip", "stop", "leave", "pause", "resume", "shuffle", "error"):
+        for kind in ("playing", "queued", "radio", "skip", "stop", "leave", "pause", "resume", "shuffle", "volume",
+                     "repeat", "remove", "move", "jump", "autoplay", "save", "load", "lyrics", "error"):
             self.assertTrue(persona.LINES[kind] and persona.FAVOURITE[kind], kind)

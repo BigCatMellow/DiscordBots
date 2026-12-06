@@ -668,7 +668,7 @@ class MusicCommands(app_commands.Group):
             await self.reply(interaction, f"🎶 **Now playing**\n{now}\n-# {status_line(p)}\n\n"
                                           f"📜 **Up next** ({len(p.queue.pending)})\n{upcoming or '*Empty*'}{more}")
 
-    async def edit(self, interaction, fn):
+    async def edit(self, interaction, fn, kind=None):
         """Run fn(player) under the lock for a user in the bot's channel; fn returns the reply."""
         await interaction.response.defer(ephemeral=True, thinking=True)
         p = self.bot.player
@@ -680,15 +680,15 @@ class MusicCommands(app_commands.Group):
                 return await self.reply(interaction, str(exc), kind="error")
             p.refresh_cache()
             p.changed()
-            await self.reply(interaction, text)
+            await self.reply(interaction, text, kind=kind)
 
     @app_commands.command(description="Remove a track from the queue by its position")
     async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100]):
-        await self.edit(interaction, lambda p, vc: "🗑️ **Removed:** " + label(p.queue.remove(position)))
+        await self.edit(interaction, lambda p, vc: "🗑️ **Removed:** " + label(p.queue.remove(position)), kind="remove")
 
     @app_commands.command(description="Move a queued track to another position")
     async def move(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100], to: app_commands.Range[int, 1, 100]):
-        await self.edit(interaction, lambda p, vc: f"↕️ **Moved to #{to}:** " + label(p.queue.move(position, to)))
+        await self.edit(interaction, lambda p, vc: f"↕️ **Moved to #{to}:** " + label(p.queue.move(position, to)), kind="move")
 
     @app_commands.command(description="Skip ahead to a position in the queue")
     async def jump(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100]):
@@ -700,7 +700,7 @@ class MusicCommands(app_commands.Group):
             elif isinstance(vc, discord.VoiceClient) and vc.is_connected():
                 p.start_next(vc)
             return "⏩ **Jumping to:** " + label(track)
-        await self.edit(interaction, go)
+        await self.edit(interaction, go, kind="jump")
 
     @app_commands.command(description="Keep playing related YouTube songs when the queue ends")
     @app_commands.choices(mode=[app_commands.Choice(name=m, value=m) for m in ("on", "off")])
@@ -713,7 +713,7 @@ class MusicCommands(app_commands.Group):
                     and isinstance(vc, discord.VoiceClient) and vc.is_connected():
                 asyncio.get_running_loop().create_task(p.autoplay_next(vc, p.generation, p.last_track))
             return f"🤖 **Autoplay {mode}**" + ("\n-# Related YouTube songs will play when the queue runs out" if p.autoplay else "\n-# Radio off too" if mode == "off" else "")
-        await self.edit(interaction, go)
+        await self.edit(interaction, go, kind="autoplay")
 
     @app_commands.command(description="Play a genre and keep playing more of it (e.g. lofi, 90s hip hop)")
     async def radio(self, interaction: discord.Interaction, genre: app_commands.Range[str, 1, 60]):
@@ -829,8 +829,8 @@ class MusicCommands(app_commands.Group):
         try:
             count = await asyncio.to_thread(self.bot.playlists.save, name, tracks)
         except ValueError as exc:
-            return await self.reply(interaction, str(exc))
-        await self.reply(interaction, f"Saved {count} tracks as '{discord.utils.escape_markdown(name.strip())}'.")
+            return await self.reply(interaction, str(exc), kind="error")
+        await self.reply(interaction, f"💾 **Saved** {count} tracks as **{discord.utils.escape_markdown(name.strip())}**", kind="save")
 
     @app_commands.command(description="Queue a saved playlist")
     async def load(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
@@ -839,7 +839,7 @@ class MusicCommands(app_commands.Group):
             self.voice(interaction)
             tracks = await asyncio.to_thread(self.bot.playlists.load, name, self.bot.root, self.bot.stream_urls())
         except ValueError as exc:
-            return await self.reply(interaction, str(exc))
+            return await self.reply(interaction, str(exc), kind="error")
         if not tracks:
             return await self.reply(interaction, "That playlist has no playable tracks any more.")
         await self.enqueue(interaction, tracks)
@@ -860,7 +860,7 @@ class MusicCommands(app_commands.Group):
         try:
             await asyncio.to_thread(self.bot.playlists.delete, name)
         except ValueError as exc:
-            return await self.reply(interaction, str(exc))
+            return await self.reply(interaction, str(exc), kind="error")
         await self.reply(interaction, "Deleted.")
 
     delete_playlist.autocomplete("name")(load_names)
@@ -886,9 +886,9 @@ class MusicCommands(app_commands.Group):
         name, text = found
         header = f"**{discord.utils.escape_markdown(name[:100])}**\n"
         if len(header) + len(text) <= 1900:
-            return await self.reply(interaction, header + text)
+            return await self.reply(interaction, header + text, kind="lyrics")
         file = discord.File(io.BytesIO(text.encode()), filename="lyrics.txt")
-        await self.reply(interaction, header + "Full lyrics attached.", file=file)
+        await self.reply(interaction, header + "Full lyrics attached.", kind="lyrics", file=file)
 
     @app_commands.command(description="Create or choose the song request channel and pin instructions (server manager only)")
     @app_commands.default_permissions(manage_guild=True)
