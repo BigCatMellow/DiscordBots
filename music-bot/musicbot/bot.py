@@ -1,5 +1,6 @@
 """Single-guild, self-hosted music bot. Run with python -m musicbot.bot."""
 import asyncio
+import datetime
 import io
 import logging
 import os
@@ -296,6 +297,7 @@ class MusicBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.music_commands = MusicCommands(self)
         self.watchdog = None
+        self.janitor = None
         self.closing = False
         self.resumed = False
         self.voice_channel_id = None
@@ -317,6 +319,7 @@ class MusicBot(discord.Client):
         log.info("Synced %s guild command groups; %s tracks; %s restored in queue",
                  len(synced), len(self.catalog), len(self.player.queue.pending))
         self.watchdog = asyncio.create_task(self.idle_watchdog())
+        self.janitor = asyncio.create_task(self.tidy_loop())
 
     # --- persistent queue -------------------------------------------------
     def save_state(self):
@@ -461,6 +464,34 @@ class MusicBot(discord.Client):
         except discord.HTTPException:
             pass
 
+    TIDY_AGE = datetime.timedelta(minutes=30)
+    TIDY_EVERY = 300
+
+    async def tidy_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                await self.tidy_request_channel()
+            except Exception:
+                log.exception("Tidying the request channel failed")
+            await asyncio.sleep(self.TIDY_EVERY)
+
+    async def tidy_request_channel(self) -> int:
+        """Delete request-channel messages older than TIDY_AGE, keeping pins, the
+        current now-playing message and the newest message in the channel."""
+        channel = self.get_channel(self.request_channel_id) if self.request_channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            return 0
+        newest = channel.last_message_id
+        keep = {newest, self.now_message.id if self.now_message else None}
+        cutoff = discord.utils.utcnow() - self.TIDY_AGE
+        deleted = await channel.purge(
+            limit=200, before=cutoff, oldest_first=False, reason="Music bot: tidy request channel",
+            check=lambda m: not m.pinned and m.id not in keep)
+        if deleted:
+            log.info("Tidied %s old messages from the request channel", len(deleted))
+        return len(deleted)
+
     async def idle_watchdog(self):
         await self.wait_until_ready()
         while not self.is_closed():
@@ -489,8 +520,9 @@ class MusicBot(discord.Client):
 
     async def close(self):
         self.closing = True  # keep the saved queue for the next start
-        if self.watchdog:
-            self.watchdog.cancel()
+        for task in (self.watchdog, self.janitor):
+            if task:
+                task.cancel()
         async with self.player.lock:
             self.player.on_start = None
             self.player.reset()

@@ -140,3 +140,28 @@ class RadioRequestTests(unittest.IsolatedAsyncioTestCase):
                 await bot.music_commands.request(None, None, "Radio: 90s hip hop")
             self.assertEqual(radio.await_args[0][3], " 90s hip hop")
             await bot.close()
+
+
+class TidyTests(unittest.IsolatedAsyncioTestCase):
+    async def test_tidy_keeps_pins_now_playing_and_newest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bot = make_bot(tmp)
+            bot.request_channel_id = 50
+            channel = MagicMock(spec=discord.TextChannel)
+            channel.last_message_id = 3
+            channel.purge = AsyncMock(return_value=[object(), object()])
+            bot.get_channel = MagicMock(return_value=channel)
+            bot.now_message = MagicMock(id=2)
+            self.assertEqual(await bot.tidy_request_channel(), 2)
+            check = channel.purge.await_args.kwargs["check"]
+            msg = lambda i, pinned=False: MagicMock(id=i, pinned=pinned)
+            self.assertTrue(check(msg(1)))             # old bot/radio message
+            self.assertFalse(check(msg(2)))            # current now-playing
+            self.assertFalse(check(msg(3)))            # newest message
+            self.assertFalse(check(msg(4, pinned=True)))  # pinned instructions
+            before = channel.purge.await_args.kwargs["before"]
+            import datetime
+            self.assertAlmostEqual((discord.utils.utcnow() - before).total_seconds(), 1800, delta=5)
+            bot.request_channel_id = None
+            self.assertEqual(await bot.tidy_request_channel(), 0)
+            await bot.close()

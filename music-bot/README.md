@@ -39,6 +39,8 @@ web server. Only play audio you are authorized to share.
   on the Bot page of the developer portal, plus Manage Channels, Manage
   Messages, Pin Messages and Read Message History. Without the intent the bot
   still runs; only typed requests are disabled.
+  Every 5 minutes, messages older than 30 minutes are removed from the request
+  channel (pins, the current now-playing message and the newest message stay).
 - Radio: `/music radio <genre>` (or `radio: <genre>` in the request channel)
   queues 10 song-length YouTube results for the genre and keeps refilling with
   more of it when the queue runs low, until `/music stop` or `/music autoplay off`.
