@@ -1,5 +1,5 @@
 """Only operator-controlled sources enter FFmpeg."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlsplit
 import json
@@ -12,6 +12,10 @@ class Track:
     source: str
     remote: bool = False
     youtube: bool = False
+    # Extra info; not part of track identity.
+    duration: int | None = field(default=None, compare=False)
+    requester_id: int | None = field(default=None, compare=False)   # None = added by radio/autoplay
+    requester_name: str | None = field(default=None, compare=False)
 
 def local_path(root: Path, source: str) -> Path:
     root = root.resolve()

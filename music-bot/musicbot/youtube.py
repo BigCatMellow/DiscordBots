@@ -79,7 +79,9 @@ def resolve(query: str) -> Track:
         raise ValueError("Live streams are not supported.")
     if (info.get("duration") or 0) > MAX_SECONDS:
         raise ValueError("Videos longer than 3 hours are not supported.")
-    return Track(str(info.get("title") or info["id"]), watch_url(info["id"]), remote=True, youtube=True)
+    duration = info.get("duration")
+    return Track(str(info.get("title") or info["id"]), watch_url(info["id"]), remote=True, youtube=True,
+                 duration=int(duration) if duration else None)
 
 
 def _flat_tracks(url: str, limit: int, min_seconds: int = 0, max_seconds: int = MAX_SECONDS) -> list[Track]:
@@ -97,7 +99,8 @@ def _flat_tracks(url: str, limit: int, min_seconds: int = 0, max_seconds: int = 
         duration = entry.get("duration") or 0
         if duration > max_seconds or (min_seconds and duration < min_seconds):
             continue
-        tracks.append(Track(str(entry.get("title") or vid), watch_url(vid), remote=True, youtube=True))
+        tracks.append(Track(str(entry.get("title") or vid), watch_url(vid), remote=True, youtube=True,
+                            duration=int(duration) if duration else None))
         if len(tracks) >= limit:
             break
     return tracks

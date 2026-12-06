@@ -1,4 +1,4 @@
-from collections import deque
+from collections import Counter, deque
 from random import shuffle
 from .catalog import Track
 
@@ -13,6 +13,22 @@ class Playlist:
         if len(self.pending) >= self.capacity:
             raise ValueError("Queue is full")
         self.pending.append(track)
+
+    def enqueue_fair(self, track: Track) -> int:
+        """Insert so requesters take turns (round-robin). Radio/autoplay tracks (no requester)
+        are filler: they always stay behind real requests. Returns the 1-based position."""
+        if len(self.pending) >= self.capacity:
+            raise ValueError("Queue is full")
+        if track.requester_id is not None:
+            rounds_used = sum(1 for t in self.pending if t.requester_id == track.requester_id)
+            seen: Counter = Counter()
+            for i, queued in enumerate(self.pending):
+                if queued.requester_id is None or seen[queued.requester_id] > rounds_used:
+                    self.pending.insert(i, track)
+                    return i + 1
+                seen[queued.requester_id] += 1
+        self.pending.append(track)
+        return len(self.pending)
 
     def advance(self, completed: bool = False):
         if completed and self.current:

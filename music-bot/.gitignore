@@ -8,3 +8,5 @@ cache/
 state.json
 playlists.json
 *.tmp
+stats.json
+backups/

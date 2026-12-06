@@ -24,8 +24,8 @@ web server. Only play audio you are authorized to share.
 - Now-playing message with buttons (pause/resume, skip, stop, shuffle, queue),
   posted in the channel where music was last requested.
 - Queue editing: `/music remove`, `/music move`, `/music jump`.
-- Saved playlists: `/music save`, `/music load`, `/music playlists`,
-  `/music delete-playlist` (stored in PLAYLISTS_FILE, default ./playlists.json).
+- Saved playlists: `/music playlist save|load|list|delete` (stored in
+  PLAYLISTS_FILE, default ./playlists.json).
 - Autoplay: `/music autoplay on` keeps playing related YouTube songs when the
   queue runs out.
 - Queue survives restarts (STATE_FILE, default ./state.json). After a restart
@@ -44,6 +44,20 @@ web server. Only play audio you are authorized to share.
 - Radio: `/music radio <genre>` (or `radio: <genre>` in the request channel)
   queues 10 song-length YouTube results for the genre and keeps refilling with
   more of it when the queue runs low, until `/music stop` or `/music autoplay off`.
+- Now playing shows who requested the song, a progress bar (updated every 15s)
+  and what's next. ⏮️ / `/music previous` goes back; `/music history` lists
+  recent songs.
+- Fair queue: requests take turns between people; radio/autoplay picks always
+  wait behind real requests.
+- Empty channel: if everyone leaves voice the bot pauses, leaves after 5 minutes
+  and keeps the queue; it rejoins and resumes when someone comes back.
+- Spotify song links (open.spotify.com/track/…, spotify:track:…) are matched to
+  YouTube using the public page's title/artist. Albums/playlists aren't supported.
+- `/music stats`: top requesters and most played songs (stats.json).
+- Daily restart at 05:00 (deploy/music-bot-restart.timer) keeps yt-dlp current;
+  playlists.json and stats.json are backed up to ./backups/ daily (14 kept).
+  Install: copy both deploy/music-bot-restart.* files to ~/.config/systemd/user/,
+  then `systemctl --user daemon-reload && systemctl --user enable --now music-bot-restart.timer`.
 - Personality: replies come with sarcastic gnome commentary (musicbot/persona.py).
   Set FAVORITE_USER_ID in .env to the one Discord user the gnome actually likes;
   they get the warm lines instead. `/music play` also accepts YouTube links.

@@ -9,6 +9,7 @@ import shutil
 import random
 import time
 from collections import deque
+import dataclasses
 
 import discord
 from discord import app_commands
@@ -16,8 +17,9 @@ from .catalog import Track, load_catalog, local_path, search
 from .queue import Playlist
 from . import youtube
 from .prefetch import Prefetcher
-from . import lyrics, persona
-from .state import Playlists, dump_track, load_tracks, read_json, write_json
+from .stats import Stats
+from . import lyrics, persona, spotify
+from .state import Playlists, backup, dump_track, load_tracks, read_json, write_json
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -26,11 +28,11 @@ INSTRUCTIONS = """# 🎵  Music Requests
 
 🙋  **How to request**
 1. Join a voice channel
-2. Type a song name or paste a YouTube link here
+2. Type a song name, or paste a YouTube or Spotify song link here
 3. Your message disappears and the song gets queued
 
 ▶️  **Playing**
-`/music play <song or link>` — library song, YouTube link or playlist
+`/music play <song or link>` — library song, YouTube link/playlist, Spotify song
 `/music youtube <search>` — search YouTube
 `/music autoplay on|off` — related songs when the queue ends
 
@@ -40,29 +42,53 @@ INSTRUCTIONS = """# 🎵  Music Requests
 `/music stop` or `/music autoplay off` — ends the radio
 
 🎛️  **Controls**
-`/music pause` · `/music resume` · `/music skip`
+`/music pause` · `/music resume` · `/music skip` · `/music previous`
 `/music stop` — clears the queue
 `/music leave` — disconnects
 `/music volume <0-100>`
 `/music repeat off|track|queue`
 
 📜  **Queue**
-`/music queue` — what's coming up
+`/music queue` — what's coming up · `/music history` — what just played
 `/music remove <#>` · `/music move <#> <to>` · `/music jump <#>`
 `/music shuffle`
 
 💾  **Playlists**
-`/music save <name>` · `/music load <name>`
-`/music playlists` · `/music delete-playlist <name>`
+`/music playlist save <name>` · `/music playlist load <name>`
+`/music playlist list` · `/music playlist delete <name>`
 
 ✨  **Extras**
 `/music lyrics` — lyrics for the current song
+`/music stats` — top requesters and most played (prepare to be judged)
+
+-# Requests take turns between people, so nobody can hog the queue. If everyone leaves voice, I pause, and after 5 minutes I leave too. The queue is kept for when you're back.
 
 🔘  **Buttons** on the *Now playing* message
-⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
+⏮️ previous · ⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
 
 def label(track: Track) -> str:
     return discord.utils.escape_markdown(track.title[:85])
+
+def is_link(text: str) -> bool:
+    text = text.strip().lower()
+    return text.startswith(("http://", "https://", "spotify:"))
+
+def fmt_time(seconds: float) -> str:
+    seconds = int(seconds)
+    h, rest = divmod(seconds, 3600)
+    return f"{h}:{rest // 60:02d}:{rest % 60:02d}" if h else f"{rest // 60}:{rest % 60:02d}"
+
+def progress_bar(elapsed: float, duration: int | None, width: int = 14) -> str:
+    if not duration:
+        return f"⏱️ `{fmt_time(elapsed)}`"
+    elapsed = min(elapsed, duration)
+    pos = min(width - 1, int(elapsed / duration * width))
+    return f"`{fmt_time(elapsed)}` {'━' * pos}●{'─' * (width - pos - 1)} `{fmt_time(duration)}`"
+
+def requested_by(track: Track, radio: str | None) -> str:
+    if track.requester_name:
+        return f"🙋 Requested by **{discord.utils.escape_markdown(track.requester_name)}**"
+    return f"📻 Radio pick" if radio else "🤖 Autoplay pick"
 
 def status_line(player) -> str:
     """Small grey line of active modes, e.g. '📻 lofi radio · 🔁 repeat queue'."""
@@ -114,12 +140,58 @@ class Player:
         self.refilling = False
         self.last_track: Track | None = None
         self.history: deque[str] = deque(maxlen=30)  # recent YouTube IDs, for autoplay
+        self.played: deque[Track] = deque(maxlen=20)  # previously played tracks, oldest first
+        self.going_back = False
+        self.started_at = time.monotonic()
+        self.paused_at: float | None = None
+        self.paused_total = 0.0
         self.on_change = None  # called (under lock) after any queue/state change
         self.on_start = None   # called with the started track, or None when idle
 
     def changed(self):
         if self.on_change:
             self.on_change()
+
+    def elapsed(self) -> float:
+        now = self.paused_at or time.monotonic()
+        return max(0.0, now - self.started_at - self.paused_total)
+
+    def mark_paused(self):
+        if self.paused_at is None:
+            self.paused_at = time.monotonic()
+
+    def mark_resumed(self):
+        if self.paused_at is not None:
+            self.paused_total += time.monotonic() - self.paused_at
+            self.paused_at = None
+
+    def park(self):
+        """Stop tracking playback but keep the queue: the current track goes back to the front."""
+        self.generation += 1
+        self.skipping = False
+        if self.queue.current is not None:
+            self.queue.pending.appendleft(self.queue.current)
+            self.queue.current = None
+        self.paused_at = None
+        self.idle_since = time.monotonic()
+        self.refresh_cache()
+        self.changed()
+
+    def previous(self, vc) -> Track:
+        """Go back one track; the current one plays again after it."""
+        if not self.played:
+            raise ValueError("Nothing to go back to yet.")
+        prev = self.played.pop()
+        if self.queue.current is not None:
+            self.queue.pending.appendleft(self.queue.current)
+        self.queue.pending.appendleft(prev)
+        self.going_back = True
+        if vc.is_playing() or vc.is_paused():
+            self.skipping = True
+            vc.stop()
+        else:
+            self.start_next(vc)
+        return prev
 
     def reset(self):
         self.generation += 1
@@ -194,7 +266,11 @@ class Player:
 
                 vc.play(audio, after=finished, bitrate=128)
                 log.info("Started track%s", " (prefetched)" if cached else " (streaming)" if track.youtube else "")
+                if self.last_track is not None and not self.going_back:
+                    self.played.append(self.last_track)
+                self.going_back = False
                 self.last_track = track
+                self.started_at, self.paused_at, self.paused_total = time.monotonic(), None, 0.0
                 if track.youtube:
                     self.history.append(youtube.video_id_of(track))
                 if self.on_start:
@@ -274,7 +350,8 @@ class Player:
 
 class MusicBot(discord.Client):
     def __init__(self, guild_id, root, streams, idle_seconds, cache_dir=Path("./cache"),
-                 state_file=Path("./state.json"), playlists_file=Path("./playlists.json"), message_content=True):
+                 state_file=Path("./state.json"), playlists_file=Path("./playlists.json"), message_content=True,
+                 stats_file=None):
         intents = discord.Intents.none()
         intents.guilds = True
         intents.voice_states = True
@@ -292,12 +369,19 @@ class MusicBot(discord.Client):
         self.playlists = Playlists(playlists_file)
         self.player = Player(root, Prefetcher(cache_dir))
         self.player.on_change = self.save_state
-        self.player.on_start = self.announce
+        self.player.on_start = self.track_started
+        self.stats = Stats(stats_file or state_file.with_name("stats.json"))
         self.catalog = []
         self.tree = app_commands.CommandTree(self)
         self.music_commands = MusicCommands(self)
         self.watchdog = None
         self.janitor = None
+        self.progress = None
+        self.now_quip = None
+        self.empty_since: float | None = None   # bot's channel has no people in it since
+        self.paused_for_empty = False
+        self.last_reaction = 0.0
+        self.reacted_to: dict[int, float] = {}
         self.closing = False
         self.resumed = False
         self.voice_channel_id = None
@@ -312,6 +396,10 @@ class MusicBot(discord.Client):
     async def setup_hook(self):
         self.catalog = await asyncio.to_thread(load_catalog, self.root, self.streams)
         await asyncio.to_thread(self.player.cache.start)
+        try:
+            await asyncio.to_thread(backup, [self.playlists.path, self.stats.path], self.state_file.with_name("backups"))
+        except OSError:
+            log.exception("Backup failed")
         self.restore_state()
         self.tree.add_command(self.music_commands, guild=self.target)
         self.add_view(Controls(self.music_commands))
@@ -320,6 +408,7 @@ class MusicBot(discord.Client):
                  len(synced), len(self.catalog), len(self.player.queue.pending))
         self.watchdog = asyncio.create_task(self.idle_watchdog())
         self.janitor = asyncio.create_task(self.tidy_loop())
+        self.progress = asyncio.create_task(self.progress_loop())
 
     # --- persistent queue -------------------------------------------------
     def save_state(self):
@@ -395,6 +484,11 @@ class MusicBot(discord.Client):
             log.info("Resumed saved queue after restart")
 
     # --- now-playing message with buttons ----------------------------------
+    def track_started(self, track):
+        if track is not None:
+            self.stats.record(track)
+        self.announce(track)
+
     def announce(self, track):
         asyncio.get_running_loop().create_task(self._announce(track))
 
@@ -413,14 +507,8 @@ class MusicBot(discord.Client):
                     except discord.HTTPException:
                         pass
                 return
-            q = self.player.queue
-            lines = ["🎶 **Now playing**", f"### {label(track)}"]
-            if q.pending:
-                lines.append(f"-# ⏭️ Up next: {label(q.pending[0])}" + (f"  (+{len(q.pending) - 1} more)" if len(q.pending) > 1 else ""))
-            lines.append(f"-# {status_line(self.player)}")
-            if random.random() < 0.4:
-                lines.append(f"-# *{persona.line('nowplaying')}*")
-            text = "\n".join(lines)
+            self.now_quip = persona.line("nowplaying", track.requester_id) if random.random() < 0.5 else None
+            text = self.render_now_playing(track)
             if old is not None and old.channel.id == channel.id and getattr(channel, "last_message_id", None) == old.id:
                 try:
                     self.now_message = await old.edit(content=text, view=Controls(self.music_commands))
@@ -438,6 +526,41 @@ class MusicBot(discord.Client):
                                                       allowed_mentions=NO_MENTIONS, silent=True)
             except discord.HTTPException:
                 log.warning("Could not post now-playing message")
+
+    def render_now_playing(self, track: Track) -> str:
+        p, q = self.player, self.player.queue
+        lines = ["🎶 **Now playing**" + ("  ⏸️ *paused*" if p.paused_at else ""), f"### {label(track)}",
+                 progress_bar(p.elapsed(), track.duration),
+                 f"-# {requested_by(track, p.radio)}"]
+        if q.pending:
+            lines.append(f"-# ⏭️ Up next: {label(q.pending[0])}" + (f"  (+{len(q.pending) - 1} more)" if len(q.pending) > 1 else ""))
+        lines.append(f"-# {status_line(p)}")
+        if self.now_quip:
+            lines.append(f"-# *{self.now_quip}*")
+        return "\n".join(lines)
+
+    async def progress_loop(self):
+        """Refresh the now-playing message (progress bar) every PROGRESS_EVERY seconds."""
+        await self.wait_until_ready()
+        last = None
+        while not self.is_closed():
+            await asyncio.sleep(self.PROGRESS_EVERY)
+            async with self.announce_lock:
+                track, message = self.player.queue.current, self.now_message
+                if track is None or message is None:
+                    continue
+                text = self.render_now_playing(track)
+                if text == last:
+                    continue
+                try:
+                    await message.edit(content=text)
+                    last = text
+                except discord.NotFound:
+                    self.now_message = None
+                except discord.HTTPException:
+                    pass
+
+    PROGRESS_EVERY = 15
 
     async def on_message(self, message: discord.Message):
         if (not self.request_channel_id or message.channel.id != self.request_channel_id
@@ -501,6 +624,16 @@ class MusicBot(discord.Client):
                 vc = guild.voice_client if guild else None
                 if not isinstance(vc, discord.VoiceClient):
                     continue
+                if self.empty_since and time.monotonic() - self.empty_since >= self.EMPTY_LEAVE:
+                    log.info("Voice channel empty; leaving and keeping the queue")
+                    self.empty_since, self.paused_for_empty = None, False
+                    self.player.park()
+                    self.announce(None)
+                    try:
+                        await asyncio.wait_for(vc.disconnect(force=True), timeout=20)
+                    except Exception:
+                        log.exception("Empty-channel disconnect failed")
+                    continue
                 if self.player.queue.current is None and time.monotonic() - self.player.idle_since >= self.idle_seconds:
                     self.player.reset()
                     try:
@@ -508,19 +641,95 @@ class MusicBot(discord.Client):
                     except Exception:
                         log.exception("Idle disconnect failed")
 
+    EMPTY_LEAVE = 300  # seconds alone before leaving (queue is kept)
+
+    @staticmethod
+    def people(channel) -> list:
+        return [m for m in getattr(channel, "members", []) if not m.bot]
+
     async def on_voice_state_update(self, member, before, after):
-        if self.user and member.id == self.user.id and member.guild.id == self.target.id:
+        if member.guild.id != self.target.id or self.closing:
+            return
+        if self.user and member.id == self.user.id:
             if after.channel is not None:
                 self.voice_channel_id = after.channel.id
                 return
             async with self.player.lock:
                 vc = member.guild.voice_client
-                if not self.closing and (not vc or not vc.is_connected()):
-                    self.player.reset()
+                if not vc or not vc.is_connected():
+                    self.player.park()  # disconnected (kicked, network, idle): keep the queue
+                    self.empty_since, self.paused_for_empty = None, False
+                    self.announce(None)
+            return
+        if member.bot or before.channel == after.channel:
+            return
+        vc = member.guild.voice_client
+        connected = isinstance(vc, discord.VoiceClient) and vc.is_connected()
+        here = vc.channel if connected else None
+        joined = after.channel is not None and after.channel == here
+        left = before.channel is not None and before.channel == here
+        async with self.player.lock:
+            if connected and left and not self.people(here):
+                self.empty_since = time.monotonic()
+                if vc.is_playing():
+                    vc.pause()
+                    self.player.mark_paused()
+                    self.paused_for_empty = True
+                    log.info("Everyone left; paused")
+                self.react("empty", None)
+                return
+            if connected and joined:
+                self.empty_since = None
+                if self.paused_for_empty and vc.is_paused():
+                    vc.resume()
+                    self.player.mark_resumed()
+                    log.info("Someone came back; resumed")
+                self.paused_for_empty = False
+                self.react("join", member)
+                return
+            if connected and left and self.player.queue.current is not None:
+                self.react("left_mid", member)
+                return
+            # Bot parked with a queue: come back when someone joins its old channel.
+            if (not connected and after.channel is not None and after.channel.id == self.voice_channel_id
+                    and self.player.queue.pending and isinstance(after.channel, discord.VoiceChannel)):
+                try:
+                    vc = await after.channel.connect(timeout=20, self_deaf=True)
+                except Exception:
+                    log.exception("Could not rejoin voice")
+                    return
+                self.player.start_next(vc)
+                log.info("Rejoined for a returning listener; resumed queue")
+                self.react("join", member)
+
+    def react(self, kind, member):
+        """Stumpy comments on people coming and going. Rate-limited; messages vanish after a while."""
+        now = time.monotonic()
+        uid = member.id if member else None
+        if now - self.last_reaction < 60 or (uid and now - self.reacted_to.get(uid, 0) < 600):
+            return
+        quip = persona.line(kind, uid)
+        target = self.request_channel_id or self.text_channel_id
+        channel = self.get_channel(target) if target else None
+        if not quip or not isinstance(channel, discord.abc.Messageable):
+            return
+        self.last_reaction = now
+        if uid:
+            self.reacted_to[uid] = now
+        who = f"**{discord.utils.escape_markdown(member.display_name)}** " if member else ""
+        icon = {"join": "👋", "left_mid": "🚪", "empty": "🦗"}.get(kind, "👻")
+        text = f"{icon} {who}{quip}" if kind != "empty" else f"{icon} *{quip}*"
+
+        async def send():
+            try:
+                await channel.send(text, delete_after=120, silent=True, allowed_mentions=NO_MENTIONS)
+            except discord.HTTPException:
+                pass
+        asyncio.get_running_loop().create_task(send())
 
     async def close(self):
         self.closing = True  # keep the saved queue for the next start
-        for task in (self.watchdog, self.janitor):
+        for task in (self.watchdog, self.janitor, self.progress):
             if task:
                 task.cancel()
         async with self.player.lock:
@@ -543,23 +752,27 @@ class Controls(discord.ui.View):
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         return await self.commands.interaction_check(interaction)
 
-    @discord.ui.button(emoji="⏯️", style=discord.ButtonStyle.secondary, custom_id="music:toggle")
+    @discord.ui.button(emoji="⏮️", style=discord.ButtonStyle.secondary, custom_id="music:previous", row=0)
+    async def previous(self, interaction, button):
+        await self.commands.go_back(interaction)
+
+    @discord.ui.button(emoji="⏯️", style=discord.ButtonStyle.secondary, custom_id="music:toggle", row=0)
     async def toggle(self, interaction, button):
         await self.commands.control(interaction, "toggle")
 
-    @discord.ui.button(emoji="⏭️", style=discord.ButtonStyle.secondary, custom_id="music:skip")
+    @discord.ui.button(emoji="⏭️", style=discord.ButtonStyle.secondary, custom_id="music:skip", row=0)
     async def skip(self, interaction, button):
         await self.commands.control(interaction, "skip")
 
-    @discord.ui.button(emoji="⏹️", style=discord.ButtonStyle.danger, custom_id="music:stop")
+    @discord.ui.button(emoji="⏹️", style=discord.ButtonStyle.danger, custom_id="music:stop", row=0)
     async def stop_(self, interaction, button):
         await self.commands.control(interaction, "stop")
 
-    @discord.ui.button(emoji="🔀", style=discord.ButtonStyle.secondary, custom_id="music:shuffle")
+    @discord.ui.button(emoji="🔀", style=discord.ButtonStyle.secondary, custom_id="music:shuffle", row=1)
     async def shuffle(self, interaction, button):
         await self.commands.control(interaction, "shuffle")
 
-    @discord.ui.button(emoji="📜", style=discord.ButtonStyle.secondary, custom_id="music:queue")
+    @discord.ui.button(emoji="📜", style=discord.ButtonStyle.secondary, custom_id="music:queue", row=1)
     async def queue(self, interaction, button):
         await self.commands.show_queue(interaction)
 
@@ -568,6 +781,7 @@ class MusicCommands(app_commands.Group):
     def __init__(self, bot: MusicBot):
         super().__init__(name="music", description="Play and control music")
         self.bot = bot
+        self.add_command(PlaylistCommands(self))
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.guild_id != self.bot.target.id:
@@ -603,15 +817,15 @@ class MusicCommands(app_commands.Group):
     # --- adding music ------------------------------------------------------
     @app_commands.command(name="search", description="Find tracks or configured radio stations")
     async def find(self, interaction: discord.Interaction, query: str):
-        if query.strip().lower().startswith(("http://", "https://")):
+        if is_link(query):
             return await self.reply(interaction, "Search is for your music library. For links use /music play or /music youtube.")
         matches = search(self.bot.catalog, query)
         await self.reply(interaction, "\n".join(label(t) for t in matches[:10]) or "No matching tracks.")
 
-    @app_commands.command(description="Play a library track, station, or YouTube link/playlist")
+    @app_commands.command(description="Play a library song, YouTube link/playlist or Spotify song link")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer(ephemeral=True, thinking=True)
-        if query.strip().lower().startswith(("http://", "https://")):
+        if is_link(query):
             return await self.play_youtube(interaction, query)
         matches = search(self.bot.catalog, query)
         if not matches:
@@ -627,6 +841,10 @@ class MusicCommands(app_commands.Group):
 
     async def lookup_youtube(self, query):
         try:
+            if spotify.is_spotify(query):
+                search, display = await spotify.song_query(query)
+                track = await asyncio.wait_for(asyncio.to_thread(youtube.resolve, search), timeout=60)
+                return [dataclasses.replace(track, title=display)]
             return await asyncio.wait_for(asyncio.to_thread(youtube.resolve_many, query), timeout=60)
         except ValueError:
             raise
@@ -647,7 +865,7 @@ class MusicCommands(app_commands.Group):
         self.voice_of(member, guild)
         if query.lower().startswith("radio:"):
             return await self.start_radio(member, guild, None, query[6:])
-        matches = [] if query.lower().startswith(("http://", "https://")) else search(self.bot.catalog, query)
+        matches = [] if is_link(query) else search(self.bot.catalog, query)
         tracks = [matches[0]] if len(matches) == 1 else await self.lookup_youtube(query)
         return await self.add_tracks(member, guild, None, tracks)
 
@@ -658,7 +876,8 @@ class MusicCommands(app_commands.Group):
             text = str(exc)
         await self.reply(interaction, text, kind=persona.kind_of(text))
 
-    async def add_tracks(self, member, guild, text_channel_id, tracks) -> str:
+    async def add_tracks(self, member, guild, text_channel_id, tracks, filler=False) -> str:
+        """Queue tracks for member (fair, round-robin). filler=True marks radio picks (no requester)."""
         p = self.bot.player
         async with p.lock:
             channel, vc = self.voice_of(member, guild)
@@ -666,15 +885,18 @@ class MusicCommands(app_commands.Group):
             if room <= 0:
                 raise ValueError("Queue is full.")
             if vc is None or not vc.is_connected():
-                p.reset()
+                p.park()  # keep any saved queue; the current track goes back to the front
                 if vc is not None:
                     await vc.disconnect(force=True)
                 vc = await channel.connect(timeout=20, self_deaf=True)
             if text_channel_id:
                 self.bot.text_channel_id = text_channel_id
-            added = tracks[:room]
+            added = [t if filler else dataclasses.replace(t, requester_id=member.id, requester_name=member.display_name[:64])
+                     for t in tracks[:room]]
+            position = None
             for track in added:
-                p.queue.enqueue(track)
+                pos = p.queue.enqueue_fair(track)
+                position = position or pos
             p.refresh_cache()
             p.changed()
             more = f"\n-# ➕ {len(added) - 1} more queued" if len(added) > 1 else ""
@@ -684,7 +906,7 @@ class MusicCommands(app_commands.Group):
                 if p.queue.current is None:
                     return "Could not start playback; check server logs."
                 return "▶️ **Now playing:** " + label(p.queue.current) + more + cut
-            return f"➕ **Queued** (#{len(p.queue.pending) - len(added) + 1}): " + label(added[0]) + more + cut
+            return f"➕ **Queued** (#{position}): " + label(added[0]) + more + cut
 
     # --- queue -------------------------------------------------------------
     @app_commands.command(description="Show the current track and upcoming queue")
@@ -767,11 +989,34 @@ class MusicCommands(app_commands.Group):
         except Exception:
             log.exception("Radio lookup failed")
             raise ValueError("YouTube lookup failed. Try again later.")
-        result = await self.add_tracks(member, guild, text_channel_id, tracks)
+        result = await self.add_tracks(member, guild, text_channel_id, tracks, filler=True)
         async with p.lock:
             p.radio, p.autoplay = genre, True
             p.changed()
         return f"📻 **{discord.utils.escape_markdown(genre)} radio** is on\n{result}\n-# Keeps going until /music stop"
+
+    @app_commands.command(description="Go back to the previous song")
+    async def previous(self, interaction: discord.Interaction):
+        await self.go_back(interaction)
+
+    async def go_back(self, interaction):
+        def go(p, vc):
+            if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
+                raise ValueError("Bot is not connected.")
+            return "⏮️ **Back to:** " + label(p.previous(vc))
+        await self.edit(interaction, go, kind="previous")
+
+    @app_commands.command(description="Show recently played songs")
+    async def history(self, interaction: discord.Interaction):
+        p = self.bot.player
+        async with p.lock:
+            played = list(p.played)[-10:][::-1]
+        if not played:
+            return await self.reply(interaction, "Nothing played yet.", kind="error")
+        rows = "\n".join(f"`{i:>2}.` {label(t)}"
+                         + (f"  ·  *{discord.utils.escape_markdown(t.requester_name)}*" if t.requester_name else "")
+                         for i, t in enumerate(played, 1))
+        await self.reply(interaction, f"🕘 **Recently played**\n{rows}\n-# ⏮️ or /music previous to go back")
 
     # --- playback controls -------------------------------------------------
     async def control(self, interaction, action, value=None):
@@ -788,8 +1033,10 @@ class MusicCommands(app_commands.Group):
                 action = "pause" if vc.is_playing() else "resume"
             if action == "pause" and vc.is_playing():
                 vc.pause()
+                p.mark_paused()
             elif action == "resume" and vc.is_paused():
                 vc.resume()
+                p.mark_resumed()
             elif action == "skip" and (vc.is_playing() or vc.is_paused()):
                 p.skipping = True
                 vc.stop()
@@ -851,52 +1098,6 @@ class MusicCommands(app_commands.Group):
     async def repeat(self, interaction: discord.Interaction, mode: str):
         await self.control(interaction, "repeat", mode)
 
-    # --- saved playlists ---------------------------------------------------
-    @app_commands.command(description="Save the current track and queue as a named playlist")
-    async def save(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        p = self.bot.player
-        async with p.lock:
-            tracks = ([p.queue.current] if p.queue.current else []) + list(p.queue.pending)
-        try:
-            count = await asyncio.to_thread(self.bot.playlists.save, name, tracks)
-        except ValueError as exc:
-            return await self.reply(interaction, str(exc), kind="error")
-        await self.reply(interaction, f"💾 **Saved** {count} tracks as **{discord.utils.escape_markdown(name.strip())}**", kind="save")
-
-    @app_commands.command(description="Queue a saved playlist")
-    async def load(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        try:
-            self.voice(interaction)
-            tracks = await asyncio.to_thread(self.bot.playlists.load, name, self.bot.root, self.bot.stream_urls())
-        except ValueError as exc:
-            return await self.reply(interaction, str(exc), kind="error")
-        if not tracks:
-            return await self.reply(interaction, "That playlist has no playable tracks any more.")
-        await self.enqueue(interaction, tracks)
-
-    @load.autocomplete("name")
-    async def load_names(self, interaction: discord.Interaction, current: str):
-        names = await asyncio.to_thread(self.bot.playlists.names)
-        return [app_commands.Choice(name=n, value=n) for n in names if current.casefold() in n.casefold()][:25]
-
-    @app_commands.command(description="List saved playlists")
-    async def playlists(self, interaction: discord.Interaction):
-        names = await asyncio.to_thread(self.bot.playlists.names)
-        await self.reply(interaction, "Saved playlists:\n" + "\n".join("• " + discord.utils.escape_markdown(n) for n in names)
-                         if names else "No saved playlists. Use /music save.")
-
-    @app_commands.command(name="delete-playlist", description="Delete a saved playlist")
-    async def delete_playlist(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
-        try:
-            await asyncio.to_thread(self.bot.playlists.delete, name)
-        except ValueError as exc:
-            return await self.reply(interaction, str(exc), kind="error")
-        await self.reply(interaction, "Deleted.")
-
-    delete_playlist.autocomplete("name")(load_names)
-
     # --- extras ------------------------------------------------------------
     @app_commands.command(description="Show lyrics for the current song, or a song you name")
     async def lyrics(self, interaction: discord.Interaction, song: app_commands.Range[str, 1, 150] | None = None):
@@ -921,6 +1122,26 @@ class MusicCommands(app_commands.Group):
             return await self.reply(interaction, header + text, kind="lyrics")
         file = discord.File(io.BytesIO(text.encode()), filename="lyrics.txt")
         await self.reply(interaction, header + "Full lyrics attached.", kind="lyrics", file=file)
+
+    @app_commands.command(description="Who requests the most, and the most played songs")
+    async def stats(self, interaction: discord.Interaction):
+        st = self.bot.stats
+        if not st.total:
+            return await self.reply(interaction, "No stats yet. Play something first.", kind="error")
+        medals = ["🥇", "🥈", "🥉", "4.", "5."]
+        users = "\n".join(f"{medals[i]} **{discord.utils.escape_markdown(name)}** — {plays}"
+                          for i, (_, name, plays) in enumerate(st.top_users()))
+        songs = "\n".join(f"{medals[i]} {discord.utils.escape_markdown(title[:70])} — {plays}"
+                          for i, (title, plays) in enumerate(st.top_songs()))
+        text = (f"📊 **Stats** · {st.total} songs played · 📻 {st.radio} radio/autoplay picks\n\n"
+                f"🙋 **Top requesters**\n{users or '*Nobody yet*'}\n\n🎵 **Most played**\n{songs}")
+        top = st.top_users(1)
+        if top:
+            uid, name, _ = top[0]
+            quip = persona.line("stats", uid)
+            if quip:
+                text += f"\n\n-# *{quip.format(name=discord.utils.escape_markdown(name))}*"
+        await self.reply(interaction, text)
 
     @app_commands.command(description="Create or choose the song request channel and pin instructions (server manager only)")
     @app_commands.default_permissions(manage_guild=True)
@@ -971,6 +1192,59 @@ class MusicCommands(app_commands.Group):
         await interaction.response.defer(ephemeral=True, thinking=True)
         self.bot.catalog = await asyncio.to_thread(load_catalog, self.bot.root, self.bot.streams)
         await self.reply(interaction, f"Loaded {len(self.bot.catalog)} tracks and stations.")
+
+class PlaylistCommands(app_commands.Group):
+    """/music playlist save|load|list|delete"""
+    def __init__(self, music: "MusicCommands"):
+        super().__init__(name="playlist", description="Saved playlists")
+        self.music = music
+        self.bot = music.bot
+
+    @app_commands.command(description="Save the current song and queue as a named playlist")
+    async def save(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        p = self.bot.player
+        async with p.lock:
+            tracks = ([p.queue.current] if p.queue.current else []) + list(p.queue.pending)
+        try:
+            count = await asyncio.to_thread(self.bot.playlists.save, name, tracks)
+        except ValueError as exc:
+            return await self.music.reply(interaction, str(exc), kind="error")
+        await self.music.reply(interaction, f"💾 **Saved** {count} songs as **{discord.utils.escape_markdown(name.strip())}**", kind="save")
+
+    @app_commands.command(description="Queue a saved playlist")
+    async def load(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            self.music.voice(interaction)
+            tracks = await asyncio.to_thread(self.bot.playlists.load, name, self.bot.root, self.bot.stream_urls())
+        except ValueError as exc:
+            return await self.music.reply(interaction, str(exc), kind="error")
+        if not tracks:
+            return await self.music.reply(interaction, "That playlist has no playable songs any more.", kind="error")
+        await self.music.enqueue(interaction, tracks)
+
+    @load.autocomplete("name")
+    async def names(self, interaction: discord.Interaction, current: str):
+        names = await asyncio.to_thread(self.bot.playlists.names)
+        return [app_commands.Choice(name=n, value=n) for n in names if current.casefold() in n.casefold()][:25]
+
+    @app_commands.command(name="list", description="List saved playlists")
+    async def list_(self, interaction: discord.Interaction):
+        names = await asyncio.to_thread(self.bot.playlists.names)
+        await self.music.reply(interaction, "💾 **Saved playlists**\n" + "\n".join("• " + discord.utils.escape_markdown(n) for n in names)
+                               if names else "No saved playlists yet. Use /music playlist save.")
+
+    @app_commands.command(description="Delete a saved playlist")
+    async def delete(self, interaction: discord.Interaction, name: app_commands.Range[str, 1, 40]):
+        try:
+            await asyncio.to_thread(self.bot.playlists.delete, name)
+        except ValueError as exc:
+            return await self.music.reply(interaction, str(exc), kind="error")
+        await self.music.reply(interaction, f"🗑️ **Deleted** playlist **{discord.utils.escape_markdown(name.strip())}**")
+
+    delete.autocomplete("name")(names)
+
 
 def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")

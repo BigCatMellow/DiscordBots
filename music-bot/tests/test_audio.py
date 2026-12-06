@@ -26,6 +26,10 @@ class AudioTests(unittest.TestCase):
     def test_command_registration(self):
         bot = MusicBot(123, Path("music"), Path("streams.json"), 180)
         group = MusicCommands(bot)
-        self.assertEqual({c.name for c in group.commands}, {"search", "play", "queue", "pause", "resume", "skip", "stop", "leave", "shuffle", "volume", "repeat", "rescan", "youtube",
-            "remove", "move", "jump", "autoplay", "save", "load", "playlists", "delete-playlist", "lyrics", "setup", "radio"})
+        self.assertEqual({c.name for c in group.commands}, {
+            "search", "play", "youtube", "queue", "remove", "move", "jump", "autoplay", "radio", "previous", "history",
+            "pause", "resume", "skip", "stop", "leave", "shuffle", "volume", "repeat", "playlist", "lyrics", "stats",
+            "setup", "rescan"})
+        playlist = next(c for c in group.commands if c.name == "playlist")
+        self.assertEqual({c.name for c in playlist.commands}, {"save", "load", "list", "delete"})
         self.assertLessEqual(len(group.commands), 25)

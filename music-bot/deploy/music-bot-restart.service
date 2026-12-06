@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily restart of the Discord music bot (updates yt-dlp; queue resumes)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/systemctl --user restart music-bot.service

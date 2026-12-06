@@ -1,0 +1,9 @@
+[Unit]
+Description=Restart the Discord music bot every day at 05:00
+
+[Timer]
+OnCalendar=*-*-* 05:00:00
+RandomizedDelaySec=120
+
+[Install]
+WantedBy=timers.target
