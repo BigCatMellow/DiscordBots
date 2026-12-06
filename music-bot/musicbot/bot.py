@@ -310,11 +310,27 @@ class MusicBot(discord.Client):
             if isinstance(data.get(key), int):
                 setattr(self, key, data[key])
 
+    async def refresh_instructions(self):
+        """Keep the pinned instructions in the request channel up to date with this version."""
+        channel = self.get_channel(self.request_channel_id) if self.request_channel_id else None
+        if not isinstance(channel, discord.TextChannel):
+            return
+        try:
+            async for pin in channel.pins():
+                if pin.author.id == self.user.id:
+                    if pin.content != INSTRUCTIONS:
+                        await pin.edit(content=INSTRUCTIONS)
+                        log.info("Updated pinned instructions")
+                    return
+        except discord.HTTPException:
+            log.warning("Could not update pinned instructions")
+
     async def on_ready(self):
         """After a restart, rejoin the saved voice channel and resume if people are there."""
         if self.resumed:
             return
         self.resumed = True
+        await self.refresh_instructions()
         channel = self.get_channel(self.voice_channel_id) if self.voice_channel_id else None
         if not isinstance(channel, discord.VoiceChannel) or channel.guild.id != self.target.id:
             return
@@ -846,6 +862,7 @@ class MusicCommands(app_commands.Group):
             pinned = True
             if existing is not None:
                 await existing.edit(content=INSTRUCTIONS)  # update in place, no duplicate pin
+                log.info("Setup: updated pinned instructions")
             else:
                 message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS, silent=True)
                 try:
