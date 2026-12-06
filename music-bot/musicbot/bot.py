@@ -96,7 +96,8 @@ class Player:
         self.skipping = False
         self.idle_since = time.monotonic()
         self.autoplay = False
-        self.radio: str | None = None  # genre: autoplay refills from genre searches instead of related videos
+        self.radio: str | None = None  # genre: the queue is topped up from genre searches
+        self.refilling = False
         self.last_track: Track | None = None
         self.history: deque[str] = deque(maxlen=30)  # recent YouTube IDs, for autoplay
         self.on_change = None  # called (under lock) after any queue/state change
@@ -130,7 +131,11 @@ class Player:
             self.changed()
             if track is None:
                 self.idle_since = time.monotonic()
-                if self.autoplay and (self.radio or (self.last_track is not None and self.last_track.youtube)):
+                if self.radio and self.autoplay:
+                    self.maybe_top_up(vc)
+                    if not self.refilling and self.on_start:
+                        self.on_start(None)
+                elif self.autoplay and self.last_track is not None and self.last_track.youtube:
                     asyncio.get_running_loop().create_task(self.autoplay_next(vc, self.generation, self.last_track))
                 elif self.on_start:
                     self.on_start(None)
@@ -180,6 +185,7 @@ class Player:
                     self.history.append(youtube.video_id_of(track))
                 if self.on_start:
                     self.on_start(track)
+                self.maybe_top_up(vc)
                 return
             except Exception:
                 if helper is not None:
@@ -190,29 +196,54 @@ class Player:
                 if track.youtube:
                     self.history.append(youtube.video_id_of(track))  # don't autoplay it again
 
-    async def autoplay_next(self, vc, generation, seed: Track | None):
-        """Queue more music when the queue runs dry: more of the radio genre if one is set,
-        otherwise a related YouTube track."""
-        exclude, radio = set(self.history), self.radio
+    RADIO_LOW_WATER = 3
+    RADIO_BATCH = 5
+
+    def maybe_top_up(self, vc):
+        """Radio: when few songs are left, fetch more of the genre in the background."""
+        if self.radio and self.autoplay and not self.refilling and len(self.queue.pending) < self.RADIO_LOW_WATER:
+            self.refilling = True
+            asyncio.get_running_loop().create_task(self.radio_top_up(vc, self.radio))
+
+    async def radio_top_up(self, vc, radio):
+        q = self.queue
+        exclude = set(self.history) | {youtube.video_id_of(t) for t in [q.current, *q.pending] if t and t.youtube}
         try:
-            if radio:
-                lookup = asyncio.to_thread(youtube.genre_tracks, radio, exclude, 5)
-            else:
-                lookup = asyncio.to_thread(lambda: [t] if (t := youtube.related(seed, exclude)) else [])
-            tracks = await asyncio.wait_for(lookup, timeout=45)
+            tracks = await asyncio.wait_for(asyncio.to_thread(youtube.genre_tracks, radio, exclude, self.RADIO_BATCH), timeout=45)
         except Exception:
-            log.exception("Autoplay lookup failed")
+            log.exception("Radio top-up failed")
             tracks = []
         async with self.lock:
-            idle = generation == self.generation and self.queue.current is None and not self.queue.pending
-            if not idle or not self.autoplay or self.radio != radio or not vc.is_connected():
+            self.refilling = False
+            if self.radio != radio or not self.autoplay or not vc.is_connected():
                 return
-            if not tracks:
+            room = q.capacity - len(q.pending)
+            for track in tracks[:max(room, 0)]:
+                q.enqueue(track)
+            self.refresh_cache()
+            self.changed()
+            if q.current is None:
+                if q.pending:
+                    self.start_next(vc)
+                elif self.on_start:
+                    self.on_start(None)
+
+    async def autoplay_next(self, vc, generation, seed: Track):
+        """Autoplay (no radio): queue a related YouTube track when the queue runs dry."""
+        try:
+            track = await asyncio.wait_for(asyncio.to_thread(youtube.related, seed, set(self.history)), timeout=30)
+        except Exception:
+            log.exception("Autoplay lookup failed")
+            track = None
+        async with self.lock:
+            idle = generation == self.generation and self.queue.current is None and not self.queue.pending
+            if not idle or not self.autoplay or self.radio or not vc.is_connected():
+                return
+            if track is None:
                 if self.on_start:
                     self.on_start(None)
                 return
-            for track in tracks:
-                self.queue.enqueue(track)
+            self.queue.enqueue(track)
             self.start_next(vc)
 
     async def on_finished(self, vc, generation, error):
