@@ -4,6 +4,8 @@ import json
 import logging
 import os
 import re
+import shutil
+import time
 from pathlib import Path
 
 from . import youtube
@@ -16,17 +18,28 @@ MAX_TRACKS = 100
 
 
 def dump_track(track: Track) -> dict:
-    return {"title": track.title, "source": track.source, "remote": track.remote, "youtube": track.youtube}
+    return {"title": track.title, "source": track.source, "remote": track.remote, "youtube": track.youtube,
+            "duration": track.duration, "requester_id": track.requester_id, "requester_name": track.requester_name}
+
+
+def _extras(data) -> dict:
+    duration, rid, rname = data.get("duration"), data.get("requester_id"), data.get("requester_name")
+    return {
+        "duration": duration if isinstance(duration, int) and 0 < duration < 100_000 else None,
+        "requester_id": rid if isinstance(rid, int) else None,
+        "requester_name": str(rname)[:64] if isinstance(rname, str) else None,
+    }
 
 
 def load_track(data, root: Path, stream_urls: set[str]) -> Track | None:
     try:
         track = Track(str(data["title"])[:200], str(data["source"]), bool(data.get("remote")), bool(data.get("youtube")))
+        extra = _extras(data)
         if track.youtube:
-            return Track(track.title, youtube.watch_url(youtube.video_id_of(track)), True, True)
+            return Track(track.title, youtube.watch_url(youtube.video_id_of(track)), True, True, **extra)
         if track.remote:
-            return track if track.source in stream_urls else None
-        return Track(track.title, str(local_path(root, track.source)))
+            return Track(track.title, track.source, True, **extra) if track.source in stream_urls else None
+        return Track(track.title, str(local_path(root, track.source)), **extra)
     except (KeyError, TypeError, ValueError, OSError):
         return None
 
@@ -100,3 +113,15 @@ class Playlists:
             raise ValueError("No playlist with that name.")
         del data[key]
         write_json(self.path, data)
+
+
+def backup(files: list[Path], directory: Path, keep_days: int = 14):
+    """Copy files into directory/YYYY-MM-DD/ (once per day) and drop backups older than keep_days."""
+    today = directory / time.strftime("%Y-%m-%d")
+    today.mkdir(parents=True, exist_ok=True, mode=0o700)
+    for f in files:
+        if f.is_file() and not (today / f.name).exists():
+            shutil.copy2(f, today / f.name)
+    days = sorted(p for p in directory.iterdir() if p.is_dir() and re.fullmatch(r"\d{4}-\d{2}-\d{2}", p.name))
+    for old in days[:-keep_days]:
+        shutil.rmtree(old, ignore_errors=True)

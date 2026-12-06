@@ -39,3 +39,34 @@ class QueueEditTests(unittest.TestCase):
                 p.remove(bad)
         with self.assertRaises(ValueError):
             Playlist().move(1, 1)
+
+
+def req(name, who):
+    return Track(name, name, requester_id=who)
+
+
+class FairQueueTests(unittest.TestCase):
+    def test_round_robin(self):
+        p = Playlist()
+        for n in ("a1", "a2", "a3"):
+            p.enqueue_fair(req(n, 1))
+        self.assertEqual(p.enqueue_fair(req("b1", 2)), 2)
+        p.enqueue_fair(req("b2", 2))
+        p.enqueue_fair(req("c1", 3))
+        self.assertEqual(titles(p), ["a1", "b1", "c1", "a2", "b2", "a3"])
+
+    def test_requests_go_before_radio_filler(self):
+        p = Playlist()
+        for n in ("r1", "r2", "r3"):
+            p.enqueue_fair(Track(n, n))  # radio/autoplay: no requester
+        p.enqueue_fair(req("a1", 1))
+        p.enqueue_fair(req("a2", 1))
+        p.enqueue_fair(req("b1", 2))
+        p.enqueue_fair(Track("r4", "r4"))
+        self.assertEqual(titles(p), ["a1", "b1", "a2", "r1", "r2", "r3", "r4"])
+
+    def test_full(self):
+        p = Playlist(capacity=1)
+        p.enqueue_fair(req("a", 1))
+        with self.assertRaises(ValueError):
+            p.enqueue_fair(req("b", 2))

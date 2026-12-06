@@ -168,13 +168,14 @@ class MiscTests(unittest.IsolatedAsyncioTestCase):
         view = Controls(bot.music_commands)
         self.assertTrue(view.is_persistent())
         self.assertEqual({c.custom_id for c in view.children},
-                         {"music:toggle", "music:skip", "music:stop", "music:shuffle", "music:queue"})
+                         {"music:previous", "music:toggle", "music:skip", "music:stop", "music:shuffle", "music:queue"})
         await bot.close()
 
     def test_playlist_autocomplete_registered(self):
         bot = MusicBot(1, Path("music"), Path("s.json"), 180)
-        cmds = {c.name: c for c in bot.music_commands.commands}
-        for name in ("load", "delete-playlist"):
+        group = next(c for c in bot.music_commands.commands if c.name == "playlist")
+        cmds = {c.name: c for c in group.commands}
+        for name in ("load", "delete"):
             self.assertIsNotNone(cmds[name]._params["name"].autocomplete, name)
 
 
