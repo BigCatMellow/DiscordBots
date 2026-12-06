@@ -180,3 +180,75 @@ class MiscTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RadioTests(unittest.IsolatedAsyncioTestCase):
+    def test_genre_tracks_filters_and_excludes(self):
+        entries = [{"id": f"a{i:010d}", "title": f"s{i}", "duration": 200} for i in range(8)]
+        entries += [{"id": "longmix0000", "duration": 3600}, {"id": "short000000", "duration": 30},
+                    {"id": "live0000000", "duration": 200, "live_status": "is_live"}]
+        ydl = MagicMock()
+        ydl.__enter__.return_value.extract_info.return_value = {"entries": entries}
+        with patch("yt_dlp.YoutubeDL", return_value=ydl):
+            tracks = youtube.genre_tracks("  lo   fi ", {"a0000000000"}, 5)
+        ids = {youtube.video_id_of(t) for t in tracks}
+        self.assertEqual(len(tracks), 5)
+        self.assertTrue(ids <= {f"a{i:010d}" for i in range(1, 8)})
+        self.assertIn("ytsearch30:lo fi", ydl.__enter__.return_value.extract_info.call_args_list[0][0][0])
+        with self.assertRaises(ValueError):
+            youtube.genre_tracks("   ", set(), 5)
+
+    async def test_radio_tops_up_when_low(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "lofi"
+        player.queue.current = yt("aaaaaaaaaaa")
+        player.queue.enqueue(yt("bbbbbbbbbbb"))
+        vc = MagicMock()
+        more = [yt("ccccccccccc"), yt("ddddddddddd")]
+        with patch("musicbot.bot.youtube.genre_tracks", return_value=more) as gt, \
+             patch.object(Player, "start_next") as start:
+            async with player.lock:
+                player.maybe_top_up(vc)
+                player.maybe_top_up(vc)  # no duplicate refill while one is running
+            await asyncio.sleep(0.05)
+        gt.assert_called_once()
+        self.assertEqual(gt.call_args[0][0], "lofi")
+        self.assertTrue({"aaaaaaaaaaa", "bbbbbbbbbbb"} <= gt.call_args[0][1])  # no duplicates of queued songs
+        self.assertEqual([t.title for t in player.queue.pending], ["Song"] * 3)
+        self.assertFalse(player.refilling)
+        start.assert_not_called()  # something is still playing
+
+    async def test_no_top_up_when_enough_queued_or_radio_off(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "lofi"
+        for i in range(3):
+            player.queue.enqueue(yt(f"x{i:010d}"))
+        with patch.object(asyncio, "get_running_loop") as loop:
+            player.maybe_top_up(MagicMock())
+            player.radio = None
+            player.queue.pending.clear()
+            player.maybe_top_up(MagicMock())
+        loop.assert_not_called()
+
+    async def test_empty_queue_with_radio_starts_next_after_refill(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "jazz"
+        vc = MagicMock()
+        with patch("musicbot.bot.youtube.genre_tracks", return_value=[yt("ccccccccccc")]), \
+             patch.object(Player, "start_next", autospec=True, side_effect=lambda self, vc, completed=False: None) as start:
+            await player.radio_top_up(vc, "jazz")
+        start.assert_called_once()
+
+    async def test_stale_refill_ignored_after_stop(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "jazz"
+        player.reset()  # /music stop while refill in flight
+        with patch("musicbot.bot.youtube.genre_tracks", return_value=[yt("ccccccccccc")]):
+            await player.radio_top_up(MagicMock(), "jazz")
+        self.assertEqual(len(player.queue.pending), 0)
+
+    def test_stop_ends_radio(self):
+        player = Player(Path("/x"))
+        player.radio = "jazz"
+        player.reset()
+        self.assertIsNone(player.radio)

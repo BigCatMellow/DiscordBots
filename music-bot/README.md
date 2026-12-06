@@ -16,9 +16,9 @@ web server. Only play audio you are authorized to share.
   YouTube's terms of service; use at your own risk.
 - Queued YouTube tracks are downloaded ahead (next 10, two at a time) into
   CACHE_DIR (default ./cache) and played from disk. A track played with nothing
-  ahead of it, or not yet downloaded, streams immediately instead. Files of the
-  last 3 played tracks are kept for instant replays; older ones are deleted,
-  and the cache is cleared on start.
+  ahead of it, or not yet downloaded, streams immediately and is downloaded in
+  the background. Files of the last 3 played tracks are kept for instant
+  replays (also across restarts); older ones are deleted.
 - YouTube playlists: `/music play` or `/music youtube` with a
   youtube.com/playlist link queues up to 50 videos.
 - Now-playing message with buttons (pause/resume, skip, stop, shuffle, queue),
@@ -31,7 +31,22 @@ web server. Only play audio you are authorized to share.
 - Queue survives restarts (STATE_FILE, default ./state.json). After a restart
   the bot rejoins its last voice channel and resumes if anyone is in it.
 - Lyrics: `/music lyrics` for the current song (or `song:` to name one), from
-  lrclib.net; only the song title is sent. `/music play` also accepts YouTube links.
+  lrclib.net; only the song title is sent.
+- Request channel: `/music setup` (server managers) creates #music-requests (or
+  uses a channel you pick), posts and pins instructions, and makes it the home
+  of the now-playing message. Anything typed there is queued (library match,
+  else YouTube) and the message is removed. Needs Message Content Intent enabled
+  on the Bot page of the developer portal, plus Manage Channels, Manage
+  Messages, Pin Messages and Read Message History. Without the intent the bot
+  still runs; only typed requests are disabled.
+  Every 5 minutes, messages older than 30 minutes are removed from the request
+  channel (pins, the current now-playing message and the newest message stay).
+- Radio: `/music radio <genre>` (or `radio: <genre>` in the request channel)
+  queues 10 song-length YouTube results for the genre and keeps refilling with
+  more of it when the queue runs low, until `/music stop` or `/music autoplay off`.
+- Personality: replies come with sarcastic gnome commentary (musicbot/persona.py).
+  Set FAVORITE_USER_ID in .env to the one Discord user the gnome actually likes;
+  they get the warm lines instead. `/music play` also accepts YouTube links.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are
