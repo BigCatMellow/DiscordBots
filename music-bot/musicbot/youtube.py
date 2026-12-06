@@ -59,11 +59,34 @@ def video_id_from_url(text: str) -> str | None:
     return candidate
 
 
+BARE_ID = re.compile(r"([A-Za-z0-9_-]{11})(?:\.(?:webm|m4a|opus|mp3|mp4|ogg))?")
+
+
+def bare_id(text: str) -> str | None:
+    """A typed video ID like 3sUGkclhvV8 (or a cache filename like 3sUGkclhvV8.webm), else None.
+    Without an extension the text must contain a digit, so ordinary 11-letter words stay searches."""
+    m = BARE_ID.fullmatch(text.strip())
+    if not m or (m.group(0) == m.group(1) and not re.search(r"\d", m.group(1))):
+        return None
+    return m.group(1)
+
+
 def resolve(query: str) -> Track:
-    """Blocking: look up one video by link or search text. Run in a thread."""
+    """Blocking: look up one video by link, bare video ID or search text. Run in a thread."""
+    video_id = video_id_from_url(query) or bare_id(query)
+    if video_id and not video_id_from_url(query):
+        try:
+            return _resolve(query, video_id)
+        except ValueError:
+            raise
+        except Exception:  # yt-dlp found no such video: treat the text as a search instead
+            return _resolve(query, None)
+    return _resolve(query, video_id)
+
+
+def _resolve(query: str, video_id: str | None) -> Track:
     import yt_dlp
 
-    video_id = video_id_from_url(query)
     target = watch_url(video_id) if video_id else "ytsearch1:" + query.strip()
     if not video_id and not query.strip():
         raise ValueError("Enter a search or a YouTube link.")

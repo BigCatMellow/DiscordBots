@@ -127,3 +127,14 @@ class RoutingTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(MusicCommands, "play_youtube", new=unittest.mock.AsyncMock()) as yt:
             await group.play.callback(group, interaction, f"https://youtu.be/{VID}?si=x")
         yt.assert_awaited_once()
+
+
+class BareIdTests(unittest.TestCase):
+    def test_bare_id_forms(self):
+        from musicbot.youtube import bare_id
+        self.assertEqual(bare_id("3sUGkclhvV8"), "3sUGkclhvV8")
+        self.assertEqual(bare_id(" 3sUGkclhvV8.webm "), "3sUGkclhvV8")
+        self.assertEqual(bare_id("everlasting.m4a"), "everlasting")
+        self.assertIsNone(bare_id("everlasting"))  # plain word, no digit: stays a search
+        self.assertIsNone(bare_id("3sUGkclhvV8.exe"))
+        self.assertIsNone(bare_id("never gonna give"))
