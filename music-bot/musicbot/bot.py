@@ -380,7 +380,7 @@ class MusicBot(discord.Client):
         self.now_quip = None
         self.empty_since: float | None = None   # bot's channel has no people in it since
         self.paused_for_empty = False
-        self.last_reaction = 0.0
+        self.last_reaction = float("-inf")
         self.reacted_to: dict[int, float] = {}
         self.closing = False
         self.resumed = False
@@ -706,7 +706,7 @@ class MusicBot(discord.Client):
         """Stumpy comments on people coming and going. Rate-limited; messages vanish after a while."""
         now = time.monotonic()
         uid = member.id if member else None
-        if now - self.last_reaction < 60 or (uid and now - self.reacted_to.get(uid, 0) < 600):
+        if now - self.last_reaction < 60 or (uid and now - self.reacted_to.get(uid, float("-inf")) < 600):
             return
         quip = persona.line(kind, uid)
         target = self.request_channel_id or self.text_channel_id
