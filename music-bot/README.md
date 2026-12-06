@@ -39,6 +39,9 @@ web server. Only play audio you are authorized to share.
   on the Bot page of the developer portal, plus Manage Channels, Manage
   Messages, Pin Messages and Read Message History. Without the intent the bot
   still runs; only typed requests are disabled.
+- Radio: `/music radio <genre>` (or `radio: <genre>` in the request channel)
+  queues 10 song-length YouTube results for the genre and keeps refilling with
+  more of it when the queue runs low, until `/music stop` or `/music autoplay off`.
 - Personality: replies come with sarcastic gnome commentary (musicbot/persona.py).
   Set FAVORITE_USER_ID in .env to the one Discord user the gnome actually likes;
   they get the warm lines instead. `/music play` also accepts YouTube links.

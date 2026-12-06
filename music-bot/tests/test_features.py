@@ -180,3 +180,47 @@ class MiscTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RadioTests(unittest.IsolatedAsyncioTestCase):
+    def test_genre_tracks_filters_and_excludes(self):
+        entries = [{"id": f"a{i:010d}", "title": f"s{i}", "duration": 200} for i in range(8)]
+        entries += [{"id": "longmix0000", "duration": 3600}, {"id": "short000000", "duration": 30},
+                    {"id": "live0000000", "duration": 200, "live_status": "is_live"}]
+        ydl = MagicMock()
+        ydl.__enter__.return_value.extract_info.return_value = {"entries": entries}
+        with patch("yt_dlp.YoutubeDL", return_value=ydl):
+            tracks = youtube.genre_tracks("  lo   fi ", {"a0000000000"}, 5)
+        ids = {youtube.video_id_of(t) for t in tracks}
+        self.assertEqual(len(tracks), 5)
+        self.assertTrue(ids <= {f"a{i:010d}" for i in range(1, 8)})
+        self.assertIn("ytsearch30:lo fi", ydl.__enter__.return_value.extract_info.call_args_list[0][0][0])
+        with self.assertRaises(ValueError):
+            youtube.genre_tracks("   ", set(), 5)
+
+    async def test_radio_refills_from_genre(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "lofi"
+        more = [yt("ccccccccccc"), yt("ddddddddddd")]
+        with patch("musicbot.bot.youtube.genre_tracks", return_value=more) as gt, \
+             patch("musicbot.bot.youtube.related") as rel, patch.object(Player, "start_next") as start:
+            await player.autoplay_next(MagicMock(), player.generation, None)
+        self.assertEqual(gt.call_args[0][0], "lofi")
+        rel.assert_not_called()
+        self.assertEqual(list(player.queue.pending), more)
+        start.assert_called_once()
+
+    async def test_empty_queue_with_radio_triggers_refill(self):
+        player = Player(Path("/x"))
+        player.autoplay, player.radio = True, "jazz"
+        with patch.object(Player, "autoplay_next", new=MagicMock(return_value=asyncio.sleep(0))) as ap:
+            async with player.lock:
+                player.start_next(MagicMock())
+            await asyncio.sleep(0)
+        ap.assert_called_once()
+
+    def test_stop_ends_radio(self):
+        player = Player(Path("/x"))
+        player.radio = "jazz"
+        player.reset()
+        self.assertIsNone(player.radio)

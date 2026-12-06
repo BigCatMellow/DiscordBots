@@ -129,3 +129,14 @@ class AnnounceTests(unittest.IsolatedAsyncioTestCase):
         await self.bot._announce(Track("B", "/b"))
         self.sent.delete.assert_awaited_once()
         self.assertEqual(self.channel.send.await_count, 2)
+
+
+class RadioRequestTests(unittest.IsolatedAsyncioTestCase):
+    async def test_radio_prefix(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bot = make_bot(tmp)
+            with patch.object(MusicCommands, "voice_of"), \
+                 patch.object(MusicCommands, "start_radio", new=AsyncMock(return_value="ok")) as radio:
+                await bot.music_commands.request(None, None, "Radio: 90s hip hop")
+            self.assertEqual(radio.await_args[0][3], " 90s hip hop")
+            await bot.close()

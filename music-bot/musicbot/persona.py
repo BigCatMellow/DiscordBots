@@ -85,6 +85,7 @@ def flavour(kind: str, user_id: int | None, text: str) -> str:
 
 
 def kind_of(result: str) -> str:
+    result = result.rsplit("\n", 1)[-1]
     if result.startswith("Now playing"):
         return "playing"
     if result.startswith("Queued"):

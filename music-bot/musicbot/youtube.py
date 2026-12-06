@@ -1,4 +1,5 @@
 """YouTube source: user input is reduced to a validated video ID before reaching yt-dlp/FFmpeg."""
+import random
 import re
 import subprocess
 import sys
@@ -81,7 +82,7 @@ def resolve(query: str) -> Track:
     return Track(str(info.get("title") or info["id"]), watch_url(info["id"]), remote=True, youtube=True)
 
 
-def _flat_tracks(url: str, limit: int) -> list[Track]:
+def _flat_tracks(url: str, limit: int, min_seconds: int = 0, max_seconds: int = MAX_SECONDS) -> list[Track]:
     import yt_dlp
 
     opts = {"quiet": True, "no_warnings": True, "extract_flat": "in_playlist",
@@ -93,7 +94,8 @@ def _flat_tracks(url: str, limit: int) -> list[Track]:
         vid = str((entry or {}).get("id", ""))
         if not VIDEO_ID.fullmatch(vid) or entry.get("live_status") == "is_live":
             continue
-        if (entry.get("duration") or 0) > MAX_SECONDS:
+        duration = entry.get("duration") or 0
+        if duration > max_seconds or (min_seconds and duration < min_seconds):
             continue
         tracks.append(Track(str(entry.get("title") or vid), watch_url(vid), remote=True, youtube=True))
         if len(tracks) >= limit:
@@ -110,6 +112,31 @@ def resolve_many(query: str, limit: int = MAX_PLAYLIST) -> list[Track]:
             raise ValueError("That playlist has no playable videos.")
         return tracks
     return [resolve(query)]
+
+
+# "official audio/music video" searches return individual songs far more often than "songs"/"music",
+# which mostly return hour-long mixes.
+RADIO_QUERIES = ("{} official audio", "{} official music video", "{} song")
+
+
+def genre_tracks(genre: str, exclude: set[str], count: int) -> list[Track]:
+    """Blocking: `count` song-length YouTube videos for a genre, skipping `exclude` IDs.
+    Long mixes, shorts and live streams are skipped so the radio plays individual songs."""
+    genre = " ".join(genre.split())[:60]
+    if not genre:
+        raise ValueError("Name a genre, like lofi or 90s hip hop.")
+    seen, found = set(exclude), []
+    for template in RADIO_QUERIES:
+        for track in _flat_tracks("ytsearch30:" + template.format(genre), 30, min_seconds=90, max_seconds=600):
+            vid = video_id_of(track)
+            if vid not in seen:
+                seen.add(vid)
+                found.append(track)
+        if len(found) >= count * 2:
+            break
+    if not found:
+        raise ValueError("Couldn't find songs for that genre.")
+    return random.sample(found, min(count, len(found)))
 
 
 def related(track: Track, exclude: set[str], limit: int = 25) -> Track | None:

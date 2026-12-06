@@ -29,6 +29,7 @@ Join a voice channel, then type a song name or paste a YouTube link here. Your m
 • `/music play <song or link>` · `/music youtube <search>` — also accepts YouTube playlist links
 • `/music queue` · `/music skip` · `/music pause` · `/music resume` · `/music stop` · `/music leave`
 • `/music remove <#>` · `/music move <#> <to>` · `/music jump <#>` · `/music shuffle`
+• `/music radio <genre>` — plays a genre and keeps going (or type `radio: lofi` here)
 • `/music repeat off|track|queue` · `/music volume <0-100>` · `/music autoplay on|off`
 • `/music save <name>` · `/music load <name>` · `/music playlists` · `/music delete-playlist <name>`
 • `/music lyrics` — lyrics for the current song
@@ -71,6 +72,7 @@ class Player:
         self.skipping = False
         self.idle_since = time.monotonic()
         self.autoplay = False
+        self.radio: str | None = None  # genre: autoplay refills from genre searches instead of related videos
         self.last_track: Track | None = None
         self.history: deque[str] = deque(maxlen=30)  # recent YouTube IDs, for autoplay
         self.on_change = None  # called (under lock) after any queue/state change
@@ -83,6 +85,7 @@ class Player:
     def reset(self):
         self.generation += 1
         self.skipping = False
+        self.radio = None
         self.queue.clear()
         self.idle_since = time.monotonic()
         self.refresh_cache()
@@ -103,7 +106,7 @@ class Player:
             self.changed()
             if track is None:
                 self.idle_since = time.monotonic()
-                if self.autoplay and self.last_track is not None and self.last_track.youtube:
+                if self.autoplay and (self.radio or (self.last_track is not None and self.last_track.youtube)):
                     asyncio.get_running_loop().create_task(self.autoplay_next(vc, self.generation, self.last_track))
                 elif self.on_start:
                     self.on_start(None)
@@ -163,22 +166,29 @@ class Player:
                 if track.youtube:
                     self.history.append(youtube.video_id_of(track))  # don't autoplay it again
 
-    async def autoplay_next(self, vc, generation, seed: Track):
-        """Queue a related YouTube track when the queue runs dry and autoplay is on."""
+    async def autoplay_next(self, vc, generation, seed: Track | None):
+        """Queue more music when the queue runs dry: more of the radio genre if one is set,
+        otherwise a related YouTube track."""
+        exclude, radio = set(self.history), self.radio
         try:
-            track = await asyncio.wait_for(asyncio.to_thread(youtube.related, seed, set(self.history)), timeout=30)
+            if radio:
+                lookup = asyncio.to_thread(youtube.genre_tracks, radio, exclude, 5)
+            else:
+                lookup = asyncio.to_thread(lambda: [t] if (t := youtube.related(seed, exclude)) else [])
+            tracks = await asyncio.wait_for(lookup, timeout=45)
         except Exception:
             log.exception("Autoplay lookup failed")
-            track = None
+            tracks = []
         async with self.lock:
             idle = generation == self.generation and self.queue.current is None and not self.queue.pending
-            if not idle or not self.autoplay or not vc.is_connected():
+            if not idle or not self.autoplay or self.radio != radio or not vc.is_connected():
                 return
-            if track is None:
+            if not tracks:
                 if self.on_start:
                     self.on_start(None)
                 return
-            self.queue.enqueue(track)
+            for track in tracks:
+                self.queue.enqueue(track)
             self.start_next(vc)
 
     async def on_finished(self, vc, generation, error):
@@ -250,6 +260,7 @@ class MusicBot(discord.Client):
             "repeat": q.repeat,
             "volume": self.player.volume,
             "autoplay": self.player.autoplay,
+            "radio": self.player.radio,
             "voice_channel_id": self.voice_channel_id,
             "text_channel_id": self.text_channel_id,
             "request_channel_id": self.request_channel_id,
@@ -271,6 +282,8 @@ class MusicBot(discord.Client):
         if isinstance(volume, (int, float)) and 0 <= volume <= 1:
             self.player.volume = float(volume)
         self.player.autoplay = data.get("autoplay") is True
+        if isinstance(data.get("radio"), str) and data["radio"].strip():
+            self.player.radio = data["radio"].strip()[:60]
         for key in ("voice_channel_id", "text_channel_id", "request_channel_id"):
             if isinstance(data.get(key), int):
                 setattr(self, key, data[key])
@@ -316,6 +329,7 @@ class MusicBot(discord.Client):
             q = self.player.queue
             extra = f"\nUp next: {label(q.pending[0])}" if q.pending else ""
             flags = " · ".join(f for f in (f"repeat {q.repeat}" if q.repeat != "off" else "",
+                                           f"📻 {self.player.radio} radio" if self.player.radio else
                                            "autoplay" if self.player.autoplay else "") if f)
             text = f"🎶 **Now playing:** {label(track)}{extra}" + (f"\n-# {flags}" if flags else "")
             if random.random() < 0.4:
@@ -513,8 +527,10 @@ class MusicCommands(app_commands.Group):
         await self.enqueue(interaction, tracks)
 
     async def request(self, member, guild, query) -> str:
-        """Request-channel message: links and non-library text go to YouTube."""
+        """Request-channel message: links and non-library text go to YouTube; "radio: <genre>" starts a radio."""
         self.voice_of(member, guild)
+        if query.lower().startswith("radio:"):
+            return await self.start_radio(member, guild, None, query[6:])
         matches = [] if query.lower().startswith(("http://", "https://")) else search(self.bot.catalog, query)
         tracks = [matches[0]] if len(matches) == 1 else await self.lookup_youtube(query)
         return await self.add_tracks(member, guild, None, tracks)
@@ -565,7 +581,7 @@ class MusicCommands(app_commands.Group):
             now = label(p.queue.current) if p.queue.current else "Nothing"
             upcoming = "\n".join(f"{i}. {label(t)}" for i, t in enumerate(list(p.queue.pending)[:15], 1))
             more = f"\n…and {len(p.queue.pending) - 15} more" if len(p.queue.pending) > 15 else ""
-            await self.reply(interaction, f"Now: {now}\nRepeat: {p.queue.repeat} · Autoplay: {'on' if p.autoplay else 'off'}\n"
+            await self.reply(interaction, f"Now: {now}\nRepeat: {p.queue.repeat} · Autoplay: {'on' if p.autoplay else 'off'}" + (f" · Radio: {p.radio}" if p.radio else "") + "\n"
                                           f"Upcoming ({len(p.queue.pending)}):\n{upcoming or 'Empty'}{more}")
 
     async def edit(self, interaction, fn):
@@ -607,11 +623,39 @@ class MusicCommands(app_commands.Group):
     async def autoplay(self, interaction: discord.Interaction, mode: str):
         def go(p, vc):
             p.autoplay = mode == "on"
+            if not p.autoplay:
+                p.radio = None
             if p.autoplay and p.queue.current is None and not p.queue.pending and p.last_track and p.last_track.youtube \
                     and isinstance(vc, discord.VoiceClient) and vc.is_connected():
                 asyncio.get_running_loop().create_task(p.autoplay_next(vc, p.generation, p.last_track))
             return f"Autoplay {mode}." + (" Related YouTube songs will play when the queue runs out." if p.autoplay else "")
         await self.edit(interaction, go)
+
+    @app_commands.command(description="Play a genre and keep playing more of it (e.g. lofi, 90s hip hop)")
+    async def radio(self, interaction: discord.Interaction, genre: app_commands.Range[str, 1, 60]):
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            text = await self.start_radio(interaction.user, interaction.guild, interaction.channel_id, genre)
+        except ValueError as exc:
+            return await self.reply(interaction, str(exc), kind="error")
+        await self.reply(interaction, text, kind=persona.kind_of(text))
+
+    async def start_radio(self, member, guild, text_channel_id, genre) -> str:
+        genre = " ".join(genre.split())[:60]
+        self.voice_of(member, guild)
+        p = self.bot.player
+        try:
+            tracks = await asyncio.wait_for(asyncio.to_thread(youtube.genre_tracks, genre, set(p.history), 10), timeout=60)
+        except ValueError:
+            raise
+        except Exception:
+            log.exception("Radio lookup failed")
+            raise ValueError("YouTube lookup failed. Try again later.")
+        result = await self.add_tracks(member, guild, text_channel_id, tracks)
+        async with p.lock:
+            p.radio, p.autoplay = genre, True
+            p.changed()
+        return f"📻 {discord.utils.escape_markdown(genre)} radio on — it'll keep going until /music stop.\n{result}"
 
     # --- playback controls -------------------------------------------------
     async def control(self, interaction, action, value=None):
