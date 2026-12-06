@@ -38,7 +38,10 @@ web server. Only play audio you are authorized to share.
   else YouTube) and the message is removed. Needs Message Content Intent enabled
   on the Bot page of the developer portal, plus Manage Channels, Manage
   Messages, Pin Messages and Read Message History. Without the intent the bot
-  still runs; only typed requests are disabled. `/music play` also accepts YouTube links.
+  still runs; only typed requests are disabled.
+- Personality: replies come with sarcastic gnome commentary (musicbot/persona.py).
+  Set FAVORITE_USER_ID in .env to the one Discord user the gnome actually likes;
+  they get the warm lines instead. `/music play` also accepts YouTube links.
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are

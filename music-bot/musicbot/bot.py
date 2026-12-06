@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import shutil
+import random
 import time
 from collections import deque
 
@@ -14,12 +15,14 @@ from .catalog import Track, load_catalog, local_path, search
 from .queue import Playlist
 from . import youtube
 from .prefetch import Prefetcher
-from . import lyrics
+from . import lyrics, persona
 from .state import Playlists, dump_track, load_tracks, read_json, write_json
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
 INSTRUCTIONS = """**🎵 Music requests**
+*Oh good, more people who want things from me. Fine. Here's how this works — read it, because I'm not repeating myself.*
+
 Join a voice channel, then type a song name or paste a YouTube link here. Your message is turned into a request and removed.
 
 **Commands** (type `/music` to see them all)
@@ -200,7 +203,8 @@ class MusicBot(discord.Client):
         intents.guild_messages = message_content
         intents.message_content = message_content
         self.reads_messages = message_content
-        super().__init__(intents=intents, allowed_mentions=NO_MENTIONS)
+        super().__init__(intents=intents, allowed_mentions=NO_MENTIONS,
+                         activity=discord.Activity(type=discord.ActivityType.listening, name=persona.STATUS))
         self.target = discord.Object(id=guild_id)
         self.root = root
         self.streams = streams
@@ -314,6 +318,8 @@ class MusicBot(discord.Client):
             flags = " · ".join(f for f in (f"repeat {q.repeat}" if q.repeat != "off" else "",
                                            "autoplay" if self.player.autoplay else "") if f)
             text = f"🎶 **Now playing:** {label(track)}{extra}" + (f"\n-# {flags}" if flags else "")
+            if random.random() < 0.4:
+                text += f"\n-# *{persona.line('nowplaying')}*"
             if old is not None and old.channel.id == channel.id and getattr(channel, "last_message_id", None) == old.id:
                 try:
                     self.now_message = await old.edit(content=text, view=Controls(self.music_commands))
@@ -350,6 +356,7 @@ class MusicBot(discord.Client):
         except Exception:
             log.exception("Request failed")
             text = "Request failed. Check the server logs."
+        text = persona.flavour(persona.kind_of(text), message.author.id, text)
         try:
             await message.channel.send(f"{discord.utils.escape_markdown(message.author.display_name)}: {text}",
                                        delete_after=15, allowed_mentions=NO_MENTIONS, silent=True)
@@ -440,9 +447,11 @@ class MusicCommands(app_commands.Group):
 
     async def on_error(self, interaction: discord.Interaction, error: app_commands.AppCommandError):
         log.error("Command failed", exc_info=(type(error), error, error.__traceback__))
-        await self.reply(interaction, "Command failed. Check the server logs.")
+        await self.reply(interaction, "Command failed. Check the server logs.", kind="error")
 
-    async def reply(self, interaction, text, **kwargs):
+    async def reply(self, interaction, text, kind=None, **kwargs):
+        if kind:
+            text = persona.flavour(kind, getattr(interaction.user, "id", None), text)
         if interaction.response.is_done():
             await interaction.followup.send(text, ephemeral=True, allowed_mentions=NO_MENTIONS, **kwargs)
         else:
@@ -476,9 +485,9 @@ class MusicCommands(app_commands.Group):
             return await self.play_youtube(interaction, query)
         matches = search(self.bot.catalog, query)
         if not matches:
-            return await self.reply(interaction, "No matches. Try /music search.")
+            return await self.reply(interaction, "No matches. Try /music search.", kind="error")
         if len(matches) > 1:
-            return await self.reply(interaction, "Multiple matches. Enter a more specific title:\n" + "\n".join(label(t) for t in matches[:10]))
+            return await self.reply(interaction, "Multiple matches. Enter a more specific title:\n" + "\n".join(label(t) for t in matches[:10]), kind="error")
         await self.enqueue(interaction, [matches[0]])
 
     @app_commands.command(description="Play or queue a YouTube video or playlist by search or link")
@@ -500,7 +509,7 @@ class MusicCommands(app_commands.Group):
             self.voice(interaction)
             tracks = await self.lookup_youtube(query)
         except ValueError as exc:
-            return await self.reply(interaction, str(exc))
+            return await self.reply(interaction, str(exc), kind="error")
         await self.enqueue(interaction, tracks)
 
     async def request(self, member, guild, query) -> str:
@@ -515,7 +524,7 @@ class MusicCommands(app_commands.Group):
             text = await self.add_tracks(interaction.user, interaction.guild, interaction.channel_id, tracks)
         except ValueError as exc:
             text = str(exc)
-        await self.reply(interaction, text)
+        await self.reply(interaction, text, kind=persona.kind_of(text))
 
     async def add_tracks(self, member, guild, text_channel_id, tracks) -> str:
         p = self.bot.player
@@ -568,7 +577,7 @@ class MusicCommands(app_commands.Group):
                 _, vc = self.voice(interaction)
                 text = fn(p, vc)
             except ValueError as exc:
-                return await self.reply(interaction, str(exc))
+                return await self.reply(interaction, str(exc), kind="error")
             p.refresh_cache()
             p.changed()
             await self.reply(interaction, text)
@@ -612,9 +621,9 @@ class MusicCommands(app_commands.Group):
             try:
                 _, vc = self.voice(interaction)
             except ValueError as exc:
-                return await self.reply(interaction, str(exc))
+                return await self.reply(interaction, str(exc), kind="error")
             if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
-                return await self.reply(interaction, "Bot is not connected.")
+                return await self.reply(interaction, "Bot is not connected.", kind="error")
             if action == "toggle":
                 action = "pause" if vc.is_playing() else "resume"
             if action == "pause" and vc.is_playing():
@@ -641,9 +650,9 @@ class MusicCommands(app_commands.Group):
                 if isinstance(vc.source, discord.PCMVolumeTransformer):
                     vc.source.volume = p.volume
             else:
-                return await self.reply(interaction, "Nothing to do.")
+                return await self.reply(interaction, "Nothing to do.", kind="error")
             p.changed()
-            await self.reply(interaction, f"{action.capitalize()}" + (f": {value}" if value is not None else " complete."))
+            await self.reply(interaction, f"{action.capitalize()}" + (f": {value}" if value is not None else " complete."), kind=action)
 
     @app_commands.command(description="Pause playback")
     async def pause(self, interaction: discord.Interaction):
