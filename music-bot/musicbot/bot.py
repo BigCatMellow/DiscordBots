@@ -20,21 +20,43 @@ from .state import Playlists, dump_track, load_tracks, read_json, write_json
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
-INSTRUCTIONS = """**🎵 Music requests**
-*Oh good, more people who want things from me. Fine. Here's how this works — read it, because I'm not repeating myself.*
+INSTRUCTIONS = """# 🎵 Music Requests
+*Oh good, more people who want things from me. Fine. Read this, because I'm not repeating myself.*
 
-Join a voice channel, then type a song name or paste a YouTube link here. Your message is turned into a request and removed.
+**How to request**
+1. Join a voice channel
+2. Type a song name or paste a YouTube link here
+3. Your message disappears and the song gets queued
 
-**Commands** (type `/music` to see them all)
-• `/music play <song or link>` · `/music youtube <search>` — also accepts YouTube playlist links
-• `/music queue` · `/music skip` · `/music pause` · `/music resume` · `/music stop` · `/music leave`
-• `/music remove <#>` · `/music move <#> <to>` · `/music jump <#>` · `/music shuffle`
-• `/music radio <genre>` — plays a genre and keeps going (or type `radio: lofi` here)
-• `/music repeat off|track|queue` · `/music volume <0-100>` · `/music autoplay on|off`
-• `/music save <name>` · `/music load <name>` · `/music playlists` · `/music delete-playlist <name>`
-• `/music lyrics` — lyrics for the current song
+Type `radio: <genre>` here to start a radio (e.g. `radio: lofi`)
 
-Buttons on the *Now playing* message: ⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
+**Playing**
+`/music play <song or link>` — library song, YouTube link or playlist
+`/music youtube <search>` — search YouTube
+`/music radio <genre>` — plays a genre and keeps going
+`/music autoplay on|off` — related songs when the queue ends
+
+**Controls**
+`/music pause` · `/music resume` · `/music skip`
+`/music stop` — clears the queue
+`/music leave` — disconnects
+`/music volume <0-100>`
+`/music repeat off|track|queue`
+
+**Queue**
+`/music queue` — what's coming up
+`/music remove <#>` · `/music move <#> <to>` · `/music jump <#>`
+`/music shuffle`
+
+**Playlists**
+`/music save <name>` · `/music load <name>`
+`/music playlists` · `/music delete-playlist <name>`
+
+**Extras**
+`/music lyrics` — lyrics for the current song
+
+**Buttons** on the *Now playing* message
+⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
 
 def label(track: Track) -> str:
     return discord.utils.escape_markdown(track.title[:85])
@@ -813,12 +835,23 @@ class MusicCommands(app_commands.Group):
                 channel = discord.utils.get(guild.text_channels, name="music-requests") or await guild.create_text_channel(
                     "music-requests", topic="Type a song name or YouTube link to play it. Join a voice channel first.",
                     reason="Music bot request channel")
-            message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS, silent=True)
-            pinned = True
+            existing = None
             try:
-                await message.pin(reason="Music bot instructions")
+                async for pin in channel.pins():
+                    if pin.author.id == self.bot.user.id:
+                        existing = pin
+                        break
             except discord.HTTPException:
-                pinned = False
+                pass
+            pinned = True
+            if existing is not None:
+                await existing.edit(content=INSTRUCTIONS)  # update in place, no duplicate pin
+            else:
+                message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS, silent=True)
+                try:
+                    await message.pin(reason="Music bot instructions")
+                except discord.HTTPException:
+                    pinned = False
         except discord.Forbidden:
             return await self.reply(interaction, "Missing permissions. Re-invite the bot with Manage Channels, "
                                                  "Manage Messages, Pin Messages and Read Message History.")
