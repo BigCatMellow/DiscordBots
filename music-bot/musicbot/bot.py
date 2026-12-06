@@ -28,13 +28,15 @@ INSTRUCTIONS = """# 🎵 Music Requests
 2. Type a song name or paste a YouTube link here
 3. Your message disappears and the song gets queued
 
-Type `radio: <genre>` here to start a radio (e.g. `radio: lofi`)
-
 **Playing**
 `/music play <song or link>` — library song, YouTube link or playlist
 `/music youtube <search>` — search YouTube
-`/music radio <genre>` — plays a genre and keeps going
 `/music autoplay on|off` — related songs when the queue ends
+
+**📻 Radio** — plays a genre and keeps going
+`/music radio <genre>` — e.g. `/music radio 90s hip hop`
+`radio: <genre>` — type it here, e.g. `radio: lofi`
+`/music stop` or `/music autoplay off` — ends the radio
 
 **Controls**
 `/music pause` · `/music resume` · `/music skip`
