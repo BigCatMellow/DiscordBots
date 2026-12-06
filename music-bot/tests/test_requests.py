@@ -94,3 +94,38 @@ class RequestChannelTests(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AnnounceTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.bot = make_bot(self.tmp.name)
+        self.bot.request_channel_id = 50
+        self.channel = MagicMock(spec=discord.TextChannel)
+        self.channel.id = 50
+        self.sent = MagicMock()
+        self.sent.id = 900
+        self.sent.channel.id = 50
+        self.sent.edit = AsyncMock(return_value=self.sent)
+        self.sent.delete = AsyncMock()
+        self.channel.send = AsyncMock(return_value=self.sent)
+        self.bot.get_channel = MagicMock(return_value=self.channel)
+
+    async def asyncTearDown(self):
+        await self.bot.close()
+        self.tmp.cleanup()
+
+    async def test_silent_then_edit_in_place(self):
+        await self.bot._announce(Track("A", "/a"))
+        self.assertTrue(self.channel.send.await_args.kwargs["silent"])
+        self.channel.last_message_id = 900  # still newest
+        await self.bot._announce(Track("B", "/b"))
+        self.assertEqual(self.channel.send.await_count, 1)
+        self.assertIn("B", self.sent.edit.await_args.kwargs["content"])
+
+    async def test_reposts_when_buried(self):
+        await self.bot._announce(Track("A", "/a"))
+        self.channel.last_message_id = 901  # someone posted after it
+        await self.bot._announce(Track("B", "/b"))
+        self.sent.delete.assert_awaited_once()
+        self.assertEqual(self.channel.send.await_count, 2)

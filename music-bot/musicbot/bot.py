@@ -295,24 +295,40 @@ class MusicBot(discord.Client):
         asyncio.get_running_loop().create_task(self._announce(track))
 
     async def _announce(self, track):
+        """One now-playing message: edited in place while it's the newest message in the
+        channel, otherwise replaced. Always sent silently (no push notifications)."""
         async with self.announce_lock:
-            old, self.now_message = self.now_message, None
-            if old is not None:
-                try:
-                    await old.delete()
-                except discord.HTTPException:
-                    pass
             target = self.request_channel_id or self.text_channel_id
             channel = self.get_channel(target) if target else None
+            old = self.now_message
             if track is None or not isinstance(channel, discord.abc.Messageable):
+                self.now_message = None
+                if old is not None:
+                    try:
+                        await old.delete()
+                    except discord.HTTPException:
+                        pass
                 return
             q = self.player.queue
             extra = f"\nUp next: {label(q.pending[0])}" if q.pending else ""
             flags = " · ".join(f for f in (f"repeat {q.repeat}" if q.repeat != "off" else "",
                                            "autoplay" if self.player.autoplay else "") if f)
             text = f"🎶 **Now playing:** {label(track)}{extra}" + (f"\n-# {flags}" if flags else "")
+            if old is not None and old.channel.id == channel.id and getattr(channel, "last_message_id", None) == old.id:
+                try:
+                    self.now_message = await old.edit(content=text, view=Controls(self.music_commands))
+                    return
+                except discord.HTTPException:
+                    pass
+            self.now_message = None
+            if old is not None:
+                try:
+                    await old.delete()
+                except discord.HTTPException:
+                    pass
             try:
-                self.now_message = await channel.send(text, view=Controls(self.music_commands), allowed_mentions=NO_MENTIONS)
+                self.now_message = await channel.send(text, view=Controls(self.music_commands),
+                                                      allowed_mentions=NO_MENTIONS, silent=True)
             except discord.HTTPException:
                 log.warning("Could not post now-playing message")
 
@@ -336,7 +352,7 @@ class MusicBot(discord.Client):
             text = "Request failed. Check the server logs."
         try:
             await message.channel.send(f"{discord.utils.escape_markdown(message.author.display_name)}: {text}",
-                                       delete_after=15, allowed_mentions=NO_MENTIONS)
+                                       delete_after=15, allowed_mentions=NO_MENTIONS, silent=True)
         except discord.HTTPException:
             pass
 
@@ -744,7 +760,7 @@ class MusicCommands(app_commands.Group):
                 channel = discord.utils.get(guild.text_channels, name="music-requests") or await guild.create_text_channel(
                     "music-requests", topic="Type a song name or YouTube link to play it. Join a voice channel first.",
                     reason="Music bot request channel")
-            message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS)
+            message = await channel.send(INSTRUCTIONS, allowed_mentions=NO_MENTIONS, silent=True)
             pinned = True
             try:
                 await message.pin(reason="Music bot instructions")
