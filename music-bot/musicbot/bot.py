@@ -20,44 +20,44 @@ from .state import Playlists, dump_track, load_tracks, read_json, write_json
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
-INSTRUCTIONS = """# 🎵 Music Requests
+INSTRUCTIONS = """# 🎵  Music Requests
 *Oh good, more people who want things from me. Fine. Read this, because I'm not repeating myself.*
 
-**🙋 How to request**
+🙋  **How to request**
 1. Join a voice channel
 2. Type a song name or paste a YouTube link here
 3. Your message disappears and the song gets queued
 
-**▶️ Playing**
+▶️  **Playing**
 `/music play <song or link>` — library song, YouTube link or playlist
 `/music youtube <search>` — search YouTube
 `/music autoplay on|off` — related songs when the queue ends
 
-**📻 Radio** — plays a genre and keeps going
+📻  **Radio** — plays a genre and keeps going
 `/music radio <genre>` — e.g. `/music radio 90s hip hop`
 `radio: <genre>` — type it here, e.g. `radio: lofi`
 `/music stop` or `/music autoplay off` — ends the radio
 
-**🎛️ Controls**
+🎛️  **Controls**
 `/music pause` · `/music resume` · `/music skip`
 `/music stop` — clears the queue
 `/music leave` — disconnects
 `/music volume <0-100>`
 `/music repeat off|track|queue`
 
-**📜 Queue**
+📜  **Queue**
 `/music queue` — what's coming up
 `/music remove <#>` · `/music move <#> <to>` · `/music jump <#>`
 `/music shuffle`
 
-**💾 Playlists**
+💾  **Playlists**
 `/music save <name>` · `/music load <name>`
 `/music playlists` · `/music delete-playlist <name>`
 
-**✨ Extras**
+✨  **Extras**
 `/music lyrics` — lyrics for the current song
 
-**🔘 Buttons** on the *Now playing* message
+🔘  **Buttons** on the *Now playing* message
 ⏯️ pause/resume · ⏭️ skip · ⏹️ stop · 🔀 shuffle · 📜 queue"""
 
 def label(track: Track) -> str:
