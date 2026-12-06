@@ -79,16 +79,17 @@ def line(kind: str, user_id: int | None = None) -> str | None:
 
 
 def flavour(kind: str, user_id: int | None, text: str) -> str:
-    """Prefix the functional text with an in-character line (italic small text)."""
+    """Functional text first, then an in-character line in small italics underneath."""
+    if kind == "error" and not text.startswith("⚠️"):
+        text = "⚠️ " + text
     quip = line(kind, user_id)
-    return f"*{quip}*\n{text}" if quip else text
+    return f"{text}\n-# *{quip}*" if quip else text
 
 
 def kind_of(result: str) -> str:
-    result = result.rsplit("\n", 1)[-1]
-    if result.startswith("Now playing"):
+    if "Now playing:**" in result:
         return "playing"
-    if result.startswith("Queued"):
+    if "**Queued**" in result:
         return "queued"
     return "error"
 

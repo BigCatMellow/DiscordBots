@@ -17,13 +17,14 @@ class PersonaTests(unittest.TestCase):
             self.assertIn(persona.line("queued", 42), persona.LINES["queued"])
 
     def test_flavour_keeps_functional_text(self):
-        out = persona.flavour("queued", 1, "Queued: Song")
-        self.assertTrue(out.endswith("\nQueued: Song"))
+        out = persona.flavour("queued", 1, "➕ **Queued** (#2): Song")
+        self.assertTrue(out.startswith("➕ **Queued** (#2): Song\n-# *"))
         self.assertEqual(persona.flavour("unknown-kind", 1, "x"), "x")
+        self.assertTrue(persona.flavour("error", 1, "Queue is full.").startswith("⚠️ Queue is full."))
 
     def test_kind_of(self):
-        self.assertEqual(persona.kind_of("Now playing: x"), "playing")
-        self.assertEqual(persona.kind_of("Queued: x"), "queued")
+        self.assertEqual(persona.kind_of("▶️ **Now playing:** x\n-# ➕ 3 more queued"), "playing")
+        self.assertEqual(persona.kind_of("📻 **lofi radio** is on\n➕ **Queued** (#4): x"), "queued")
         self.assertEqual(persona.kind_of("Queue is full."), "error")
 
     def test_every_action_has_lines(self):

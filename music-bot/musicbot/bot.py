@@ -63,6 +63,19 @@ INSTRUCTIONS = """# 🎵  Music Requests
 def label(track: Track) -> str:
     return discord.utils.escape_markdown(track.title[:85])
 
+def status_line(player) -> str:
+    """Small grey line of active modes, e.g. '📻 lofi radio · 🔁 repeat queue'."""
+    q = player.queue
+    parts = []
+    if player.radio:
+        parts.append(f"📻 {discord.utils.escape_markdown(player.radio)} radio")
+    elif player.autoplay:
+        parts.append("🤖 autoplay")
+    if q.repeat != "off":
+        parts.append(f"🔁 repeat {q.repeat}")
+    parts.append(f"🔊 {round(player.volume * 100)}%")
+    return " · ".join(parts)
+
 class PipedAudio(discord.FFmpegPCMAudio):
     """FFmpeg reading from a helper process (yt-dlp); cleanup also stops the helper."""
     def __init__(self, helper, **kwargs):
@@ -398,13 +411,13 @@ class MusicBot(discord.Client):
                         pass
                 return
             q = self.player.queue
-            extra = f"\nUp next: {label(q.pending[0])}" if q.pending else ""
-            flags = " · ".join(f for f in (f"repeat {q.repeat}" if q.repeat != "off" else "",
-                                           f"📻 {self.player.radio} radio" if self.player.radio else
-                                           "autoplay" if self.player.autoplay else "") if f)
-            text = f"🎶 **Now playing:** {label(track)}{extra}" + (f"\n-# {flags}" if flags else "")
+            lines = ["🎶 **Now playing**", f"### {label(track)}"]
+            if q.pending:
+                lines.append(f"-# ⏭️ Up next: {label(q.pending[0])}" + (f"  (+{len(q.pending) - 1} more)" if len(q.pending) > 1 else ""))
+            lines.append(f"-# {status_line(self.player)}")
             if random.random() < 0.4:
-                text += f"\n-# *{persona.line('nowplaying')}*"
+                lines.append(f"-# *{persona.line('nowplaying')}*")
+            text = "\n".join(lines)
             if old is not None and old.channel.id == channel.id and getattr(channel, "last_message_id", None) == old.id:
                 try:
                     self.now_message = await old.edit(content=text, view=Controls(self.music_commands))
@@ -443,7 +456,7 @@ class MusicBot(discord.Client):
             text = "Request failed. Check the server logs."
         text = persona.flavour(persona.kind_of(text), message.author.id, text)
         try:
-            await message.channel.send(f"{discord.utils.escape_markdown(message.author.display_name)}: {text}",
+            await message.channel.send(f"-# Request from **{discord.utils.escape_markdown(message.author.display_name)}**\n{text}",
                                        delete_after=15, allowed_mentions=NO_MENTIONS, silent=True)
         except discord.HTTPException:
             pass
@@ -632,14 +645,14 @@ class MusicCommands(app_commands.Group):
                 p.queue.enqueue(track)
             p.refresh_cache()
             p.changed()
-            more = f" (+{len(added) - 1} more queued)" if len(added) > 1 else ""
-            cut = f" Queue full: {len(tracks) - len(added)} not added." if len(added) < len(tracks) else ""
+            more = f"\n-# ➕ {len(added) - 1} more queued" if len(added) > 1 else ""
+            cut = f"\n-# ⚠️ Queue full: {len(tracks) - len(added)} not added" if len(added) < len(tracks) else ""
             if p.queue.current is None:
                 p.start_next(vc)
                 if p.queue.current is None:
                     return "Could not start playback; check server logs."
-                return "Now playing: " + label(p.queue.current) + more + cut
-            return "Queued: " + label(added[0]) + more + cut
+                return "▶️ **Now playing:** " + label(p.queue.current) + more + cut
+            return f"➕ **Queued** (#{len(p.queue.pending) - len(added) + 1}): " + label(added[0]) + more + cut
 
     # --- queue -------------------------------------------------------------
     @app_commands.command(description="Show the current track and upcoming queue")
@@ -649,11 +662,11 @@ class MusicCommands(app_commands.Group):
     async def show_queue(self, interaction):
         p = self.bot.player
         async with p.lock:
-            now = label(p.queue.current) if p.queue.current else "Nothing"
-            upcoming = "\n".join(f"{i}. {label(t)}" for i, t in enumerate(list(p.queue.pending)[:15], 1))
-            more = f"\n…and {len(p.queue.pending) - 15} more" if len(p.queue.pending) > 15 else ""
-            await self.reply(interaction, f"Now: {now}\nRepeat: {p.queue.repeat} · Autoplay: {'on' if p.autoplay else 'off'}" + (f" · Radio: {p.radio}" if p.radio else "") + "\n"
-                                          f"Upcoming ({len(p.queue.pending)}):\n{upcoming or 'Empty'}{more}")
+            now = f"**{label(p.queue.current)}**" if p.queue.current else "*Nothing*"
+            upcoming = "\n".join(f"`{i:>2}.` {label(t)}" for i, t in enumerate(list(p.queue.pending)[:15], 1))
+            more = f"\n-# …and {len(p.queue.pending) - 15} more" if len(p.queue.pending) > 15 else ""
+            await self.reply(interaction, f"🎶 **Now playing**\n{now}\n-# {status_line(p)}\n\n"
+                                          f"📜 **Up next** ({len(p.queue.pending)})\n{upcoming or '*Empty*'}{more}")
 
     async def edit(self, interaction, fn):
         """Run fn(player) under the lock for a user in the bot's channel; fn returns the reply."""
@@ -671,11 +684,11 @@ class MusicCommands(app_commands.Group):
 
     @app_commands.command(description="Remove a track from the queue by its position")
     async def remove(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100]):
-        await self.edit(interaction, lambda p, vc: "Removed: " + label(p.queue.remove(position)))
+        await self.edit(interaction, lambda p, vc: "🗑️ **Removed:** " + label(p.queue.remove(position)))
 
     @app_commands.command(description="Move a queued track to another position")
     async def move(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100], to: app_commands.Range[int, 1, 100]):
-        await self.edit(interaction, lambda p, vc: f"Moved to {to}: " + label(p.queue.move(position, to)))
+        await self.edit(interaction, lambda p, vc: f"↕️ **Moved to #{to}:** " + label(p.queue.move(position, to)))
 
     @app_commands.command(description="Skip ahead to a position in the queue")
     async def jump(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100]):
@@ -686,7 +699,7 @@ class MusicCommands(app_commands.Group):
                 vc.stop()
             elif isinstance(vc, discord.VoiceClient) and vc.is_connected():
                 p.start_next(vc)
-            return "Jumping to: " + label(track)
+            return "⏩ **Jumping to:** " + label(track)
         await self.edit(interaction, go)
 
     @app_commands.command(description="Keep playing related YouTube songs when the queue ends")
@@ -699,7 +712,7 @@ class MusicCommands(app_commands.Group):
             if p.autoplay and p.queue.current is None and not p.queue.pending and p.last_track and p.last_track.youtube \
                     and isinstance(vc, discord.VoiceClient) and vc.is_connected():
                 asyncio.get_running_loop().create_task(p.autoplay_next(vc, p.generation, p.last_track))
-            return f"Autoplay {mode}." + (" Related YouTube songs will play when the queue runs out." if p.autoplay else "")
+            return f"🤖 **Autoplay {mode}**" + ("\n-# Related YouTube songs will play when the queue runs out" if p.autoplay else "\n-# Radio off too" if mode == "off" else "")
         await self.edit(interaction, go)
 
     @app_commands.command(description="Play a genre and keep playing more of it (e.g. lofi, 90s hip hop)")
@@ -726,7 +739,7 @@ class MusicCommands(app_commands.Group):
         async with p.lock:
             p.radio, p.autoplay = genre, True
             p.changed()
-        return f"📻 {discord.utils.escape_markdown(genre)} radio on — it'll keep going until /music stop.\n{result}"
+        return f"📻 **{discord.utils.escape_markdown(genre)} radio** is on\n{result}\n-# Keeps going until /music stop"
 
     # --- playback controls -------------------------------------------------
     async def control(self, interaction, action, value=None):
@@ -767,7 +780,11 @@ class MusicCommands(app_commands.Group):
             else:
                 return await self.reply(interaction, "Nothing to do.", kind="error")
             p.changed()
-            await self.reply(interaction, f"{action.capitalize()}" + (f": {value}" if value is not None else " complete."), kind=action)
+            done = {"pause": "⏸️ **Paused**", "resume": "▶️ **Resumed**", "skip": "⏭️ **Skipped**",
+                    "stop": "⏹️ **Stopped** and cleared the queue", "leave": "👋 **Left** the voice channel",
+                    "shuffle": "🔀 **Shuffled** the queue", "repeat": f"🔁 **Repeat:** {value}",
+                    "volume": f"🔊 **Volume:** {value}%"}[action]
+            await self.reply(interaction, done, kind=action)
 
     @app_commands.command(description="Pause playback")
     async def pause(self, interaction: discord.Interaction):
