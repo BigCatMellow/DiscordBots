@@ -16,9 +16,9 @@ web server. Only play audio you are authorized to share.
   YouTube's terms of service; use at your own risk.
 - Queued YouTube tracks are downloaded ahead (next 10, two at a time) into
   CACHE_DIR (default ./cache) and played from disk. A track played with nothing
-  ahead of it, or not yet downloaded, streams immediately instead. Files of the
-  last 3 played tracks are kept for instant replays; older ones are deleted,
-  and the cache is cleared on start.
+  ahead of it, or not yet downloaded, streams immediately and is downloaded in
+  the background. Files of the last 3 played tracks are kept for instant
+  replays (also across restarts); older ones are deleted.
 - YouTube playlists: `/music play` or `/music youtube` with a
   youtube.com/playlist link queues up to 50 videos.
 - Now-playing message with buttons (pause/resume, skip, stop, shuffle, queue),

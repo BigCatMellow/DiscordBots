@@ -24,22 +24,38 @@ class Prefetcher:
         self.recent: list[str] = []  # oldest first
 
     def start(self):
-        """Create the cache directory and remove leftovers from a previous run."""
+        """Create the cache directory; keep the newest `keep_recent` finished downloads
+        from the previous run (as recently played) and delete everything else."""
         self.dir.mkdir(parents=True, exist_ok=True)
+        finished = []
         for path in self.dir.iterdir():
-            if path.is_file():
+            if not path.is_file():
+                continue
+            vid, _, ext = path.name.partition(".")
+            if youtube.VIDEO_ID.fullmatch(vid) and ext and "." not in ext and ext not in ("part", "ytdl", "tmp"):
+                finished.append(path)
+            else:
                 path.unlink(missing_ok=True)
+        finished.sort(key=lambda p: p.stat().st_mtime)
+        keep = finished[-self.keep_recent:] if self.keep_recent else []
+        for path in finished:
+            if path not in keep:
+                path.unlink(missing_ok=True)
+        for path in keep:
+            vid = path.name.partition(".")[0]
+            self.ready[vid] = path.resolve()
+            self.recent.append(vid)
 
     def path_for(self, track: Track) -> Path | None:
         path = self.ready.get(youtube.video_id_of(track)) if track.youtube else None
         return path if path and path.is_file() else None
 
     def sync(self, current, pending):
-        """Download the next `window` queued YouTube tracks.
+        """Download the current track and the next `window` queued YouTube tracks.
 
-        The current track is never downloaded (it already streams or plays from
-        cache); its file is kept while playing. Files of the last `keep_recent`
-        played tracks are kept so replays start instantly; the rest are deleted.
+        The current track keeps streaming if it wasn't ready when it started; it is
+        downloaded in the background so it joins the recently played files. Files of
+        the last `keep_recent` played tracks are kept so replays start instantly.
         """
         ids = []
         for track in pending:
@@ -52,8 +68,9 @@ class Prefetcher:
                 break
         want = set(ids)
         cur = youtube.video_id_of(current) if current is not None and current.youtube else None
+        fetch = ([cur] if cur else []) + [v for v in ids if v != cur]
         for vid, task in list(self.tasks.items()):
-            if vid not in want:
+            if vid not in want and vid != cur:
                 task.cancel()
                 del self.tasks[vid]
         for vid in list(self.ready):
@@ -67,7 +84,7 @@ class Prefetcher:
             if vid not in keep:
                 path.unlink(missing_ok=True)
                 del self.ready[vid]
-        for vid in ids:
+        for vid in fetch:
             if vid not in self.ready and vid not in self.tasks:
                 self.tasks[vid] = asyncio.create_task(self._download(vid))
 
