@@ -60,7 +60,7 @@ web server. Only play audio you are authorized to share.
   then `systemctl --user daemon-reload && systemctl --user enable --now music-bot-restart.timer`.
 - Personality: replies come with sarcastic gnome commentary (musicbot/persona.py).
   Set FAVORITE_USER_ID in .env to the one Discord user the gnome actually likes;
-  they get the warm lines instead. `/music play` also accepts YouTube links.
+  they get the warm lines instead. `/music play` also accepts YouTube links, or a bare video ID like `3sUGkclhvV8` (a cache filename like `3sUGkclhvV8.webm` works too).
 - Shared bounded FIFO queue (100 pending tracks), pause, resume, skip, stop,
   shuffle, repeat, volume, leave, search, queue and administrator rescan.
 - Controls require the user's voice channel to match the bot's; commands are
