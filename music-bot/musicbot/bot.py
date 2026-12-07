@@ -20,6 +20,9 @@ from .prefetch import Prefetcher
 from .stats import Stats
 from . import lyrics, persona, spotify
 from .state import Playlists, backup, dump_track, load_tracks, read_json, write_json
+from .clubhouse import Store, SocialCommands
+from .sounds import Library, SoundCommands, Mixer, Clip
+from .panel import Panel
 
 log = logging.getLogger("musicbot")
 NO_MENTIONS = discord.AllowedMentions.none()
@@ -210,6 +213,8 @@ class Player:
 
     def start_next(self, vc: discord.VoiceClient, completed=False):
         """Called only under lock. Generation rejects old playback callbacks."""
+        if isinstance(getattr(vc, 'source', None), Clip):
+            vc.stop()
         while True:
             track = self.queue.advance(completed)
             completed = False
@@ -264,6 +269,7 @@ class Player:
                     except RuntimeError:
                         pass
 
+                audio = Mixer(audio)
                 vc.play(audio, after=finished, bitrate=128)
                 log.info("Started track%s", " (prefetched)" if cached else " (streaming)" if track.youtube else "")
                 if self.last_track is not None and not self.going_back:
@@ -374,6 +380,10 @@ class MusicBot(discord.Client):
         self.catalog = []
         self.tree = app_commands.CommandTree(self)
         self.music_commands = MusicCommands(self)
+        self.social = Store(state_file.with_name('clubhouse.sqlite3'))
+        self.sounds = Library(state_file.with_name('sounds'))
+        self.sound_commands = SoundCommands(self)
+        self.panel = Panel(self)
         self.watchdog = None
         self.janitor = None
         self.progress = None
@@ -402,6 +412,11 @@ class MusicBot(discord.Client):
             log.exception("Backup failed")
         self.restore_state()
         self.tree.add_command(self.music_commands, guild=self.target)
+        self.tree.add_command(SocialCommands(self), guild=self.target)
+        self.tree.add_command(self.sound_commands, guild=self.target)
+        if self.panel.enabled:
+            await self.panel.start()
+            self.tree.add_command(self.panel.command(), guild=self.target)
         self.add_view(Controls(self.music_commands))
         synced = await self.tree.sync(guild=self.target)
         log.info("Synced %s guild command groups; %s tracks; %s restored in queue",
@@ -686,9 +701,12 @@ class MusicBot(discord.Client):
                     log.info("Someone came back; resumed")
                 self.paused_for_empty = False
                 self.react("join", member)
+                await self.sound_commands.event(member, vc, "join")
                 return
-            if connected and left and self.player.queue.current is not None:
-                self.react("left_mid", member)
+            if connected and left:
+                if self.player.queue.current is not None:
+                    self.react("left_mid", member)
+                await self.sound_commands.event(member, vc, "exit")
                 return
             # Bot parked with a queue: come back when someone joins its old channel.
             if (not connected and after.channel is not None and after.channel.id == self.voice_channel_id
@@ -701,6 +719,7 @@ class MusicBot(discord.Client):
                 self.player.start_next(vc)
                 log.info("Rejoined for a returning listener; resumed queue")
                 self.react("join", member)
+                await self.sound_commands.event(member, vc, "join")
 
     def react(self, kind, member):
         """Stumpy comments on people coming and going. Rate-limited; messages vanish after a while."""
@@ -729,6 +748,7 @@ class MusicBot(discord.Client):
 
     async def close(self):
         self.closing = True  # keep the saved queue for the next start
+        await self.panel.close()
         for task in (self.watchdog, self.janitor, self.progress):
             if task:
                 task.cancel()
@@ -1021,14 +1041,18 @@ class MusicCommands(app_commands.Group):
     # --- playback controls -------------------------------------------------
     async def control(self, interaction, action, value=None):
         await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            done = await self.apply_control(interaction.user, interaction.guild, action, value)
+        except ValueError as exc:
+            return await self.reply(interaction, str(exc), kind="error")
+        await self.reply(interaction, done, kind=action)
+
+    async def apply_control(self, member, guild, action, value=None):
         p = self.bot.player
         async with p.lock:
-            try:
-                _, vc = self.voice(interaction)
-            except ValueError as exc:
-                return await self.reply(interaction, str(exc), kind="error")
+            _, vc = self.voice_of(member, guild)
             if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
-                return await self.reply(interaction, "Bot is not connected.", kind="error")
+                raise ValueError("Bot is not connected.")
             if action == "toggle":
                 action = "pause" if vc.is_playing() else "resume"
             if action == "pause" and vc.is_playing():
@@ -1050,20 +1074,22 @@ class MusicCommands(app_commands.Group):
             elif action == "shuffle":
                 p.queue.shuffle()
                 p.refresh_cache()
-            elif action == "repeat":
+            elif action == "repeat" and value in ("off", "track", "queue"):
                 p.queue.repeat = value
-            elif action == "volume":
+            elif action == "volume" and type(value) is int and 0 <= value <= 100:
                 p.volume = value / 100
-                if isinstance(vc.source, discord.PCMVolumeTransformer):
+                if isinstance(vc.source, Mixer):
+                    vc.source.music.volume = p.volume
+                elif isinstance(vc.source, discord.PCMVolumeTransformer):
                     vc.source.volume = p.volume
             else:
-                return await self.reply(interaction, "Nothing to do.", kind="error")
+                raise ValueError("Nothing to do or invalid control.")
             p.changed()
             done = {"pause": "⏸️ **Paused**", "resume": "▶️ **Resumed**", "skip": "⏭️ **Skipped**",
                     "stop": "⏹️ **Stopped** and cleared the queue", "leave": "👋 **Left** the voice channel",
                     "shuffle": "🔀 **Shuffled** the queue", "repeat": f"🔁 **Repeat:** {value}",
                     "volume": f"🔊 **Volume:** {value}%"}[action]
-            await self.reply(interaction, done, kind=action)
+            return done
 
     @app_commands.command(description="Pause playback")
     async def pause(self, interaction: discord.Interaction):
