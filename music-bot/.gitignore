@@ -10,3 +10,5 @@ playlists.json
 *.tmp
 stats.json
 backups/
+clubhouse.sqlite3*
+sounds/
