@@ -74,6 +74,9 @@ class Mixer(discord.AudioSource):
     def read(self):
         music=self.music.read()
         if not music:
+            with self.lock:
+                self.closed=True
+                self.effect=None
             return b""
         with self.lock:
             if self.effect is None:
@@ -97,6 +100,8 @@ class SoundCommands(app_commands.Group):
         self.member_last={}
     async def interaction_check(self,i):
         return i.guild_id==self.bot.target.id
+    async def on_error(self,interaction,error):
+        await self.bot.music_commands.on_error(interaction,error)
     async def reply(self,i,text):
         if i.response.is_done():
             await i.followup.send(text,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
@@ -118,26 +123,40 @@ class SoundCommands(app_commands.Group):
             self.bot.player.idle_since=now
         self.last=now
     async def trigger(self,member,guild,name):
+        self.bot.music_commands.voice_of(member,guild)
         data=await asyncio.to_thread(self.bot.sounds.load,name)
         async with self.bot.player.lock:
             channel,vc=self.bot.music_commands.voice_of(member,guild)
+            now=time.monotonic()
+            key=(member.id,"manual")
+            if now-self.member_last.get(key,float("-inf"))<10:
+                raise ValueError("Your sound cooldown is ten seconds.")
             if vc is None:
                 vc=await channel.connect(timeout=20,self_deaf=True)
             if not vc.is_connected():
                 raise ValueError("Voice reconnect in progress.")
+            current_channel,_=self.bot.music_commands.voice_of(member,guild)
+            if current_channel!=channel or vc.channel!=channel:
+                raise ValueError("Voice channel changed; try again.")
             self.play_locked(vc,data)
-    async def event(self,member,vc,kind):
+            self.member_last[key]=now
+    async def event(self,member,vc,kind,channel):
         # Called while holding the player lock. Never joins a channel automatically.
         key=(member.id,kind)
         now=time.monotonic()
         if now-self.member_last.get(key,float("-inf"))<120:
             return
         try:
-            name=self.bot.social.sound(member.guild.id,member.id,kind)
+            name=await asyncio.to_thread(self.bot.social.sound,member.guild.id,member.id,kind)
             if not name:
                 return
             data=await asyncio.to_thread(self.bot.sounds.load,name)
-            if vc.is_connected() and self.bot.people(vc.channel):
+            # Recheck after disk access: the bot or member may have moved.
+            current=member.guild.voice_client
+            state=getattr(member,"voice",None)
+            member_channel=state.channel if state else None
+            valid=member_channel==channel if kind=="join" else member_channel!=channel
+            if current is vc and vc.channel==channel and valid and vc.is_connected() and self.bot.people(channel):
                 self.play_locked(vc,data)
                 self.member_last[key]=now
         except (ValueError,OSError,discord.ClientException):
@@ -158,5 +177,6 @@ class SoundCommands(app_commands.Group):
     async def personal(self,interaction:discord.Interaction,event:str,name:app_commands.Range[str,1,64]):
         if name!="off" and name not in self.bot.sounds.names():
             return await self.reply(interaction,"Unknown sound. Use /sound list.")
-        self.bot.social.sound(interaction.guild_id,interaction.user.id,event,name)
+        await interaction.response.defer(ephemeral=True,thinking=True)
+        await asyncio.to_thread(self.bot.social.sound,interaction.guild_id,interaction.user.id,event,name)
         await self.reply(interaction,f"{event}: {name}")

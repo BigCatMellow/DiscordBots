@@ -1,4 +1,5 @@
 discord.py[voice]==2.7.1
 # davey 0.2 breaks DAVE voice with discord.py 2.7.1: bot shows as speaking but listeners hear silence (Rapptz/discord.py#10548).
 davey==0.1.7
+aiohttp>=3.14.5,<4
 yt-dlp>=2026.11.23

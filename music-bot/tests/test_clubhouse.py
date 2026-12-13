@@ -30,3 +30,32 @@ class ClubhouseTests(unittest.TestCase):
             self.assertEqual(s.recall(1,"prediction"),[])
             self.assertIsNone(s.sound(1,2,"join"))
             self.assertEqual(s.counters(1),[("wins",2)])
+
+    def test_backup_restores_records_and_preserves_first_snapshot(self):
+        import os
+        import shutil
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            root=Path(d)
+            store=Store(root/'data'/'clubhouse.sqlite3')
+            number=store.save(1,2,'note','Remember this')
+            store.sound(1,2,'join','fanfare')
+            store.backup(root/'backups')
+            snapshot=root/'backups'/time.strftime('%Y-%m-%d')/'clubhouse.sqlite3'
+            self.assertEqual(os.stat(store.path).st_mode & 0o777,0o600)
+            self.assertEqual(os.stat(snapshot).st_mode & 0o777,0o600)
+            store.remove(1,2,number)
+            store.backup(root/'backups')
+            shutil.copy2(snapshot,store.path)
+            restored=Store(store.path)
+            self.assertEqual(restored.recall(1,'note'),[(number,'Remember this',None)])
+            self.assertEqual(restored.sound(1,2,'join'),'fanfare')
+
+    def test_record_deletion_owner_and_guild_boundaries(self):
+        with tempfile.TemporaryDirectory() as d:
+            store=Store(Path(d)/'club.sqlite3')
+            number=store.save(1,2,'quote','Deliberately saved')
+            self.assertFalse(store.remove(1,3,number))
+            self.assertFalse(store.remove(2,2,number))
+            self.assertTrue(store.remove(1,2,number))
+            self.assertEqual(store.recall(1,'quote'),[])

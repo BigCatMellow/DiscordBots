@@ -1,9 +1,8 @@
 """Optional, loopback-only panel with Discord-issued expiring credentials."""
-import hashlib
-import json
 import os
 import secrets
 import time
+from collections import deque
 from pathlib import Path
 from aiohttp import web
 import discord
@@ -11,7 +10,7 @@ from discord import app_commands
 from .catalog import search
 
 def revision(queue):
-    return hashlib.sha256(json.dumps([(t.title,t.source,t.requester_id) for t in queue.pending]).encode()).hexdigest()
+    return str(queue.revision)
 
 def track(t):
     return {"title":t.title,"duration":t.duration,"requester":t.requester_name} if t else None
@@ -21,10 +20,13 @@ class Panel:
         self.bot=bot
         self.enabled=os.getenv("CLUBHOUSE_PANEL","0")=="1"
         self.port=int(os.getenv("CLUBHOUSE_PORT","8765")) if self.enabled else 8765
+        if not 1024<=self.port<=65535:
+            raise ValueError("CLUBHOUSE_PORT must be between 1024 and 65535.")
         self.url=f"http://127.0.0.1:{self.port}"
         self.tokens={}
         self.runner=None
         self.busy=set()
+        self.rates={}
     def issue(self,uid):
         now=time.monotonic()
         self.tokens={k:v for k,v in self.tokens.items() if v[1]>now and v[0]!=uid}
@@ -47,6 +49,13 @@ class Panel:
         return panel
     @web.middleware
     async def guard(self,req,handler):
+        try:
+            response=await self.authorize(req,handler)
+        except web.HTTPException as error:
+            response=error
+        response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
+        return response
+    async def authorize(self,req,handler):
         if req.remote!="127.0.0.1" or req.host!=f"127.0.0.1:{self.port}":
             raise web.HTTPForbidden()
         if req.headers.get("Origin") not in (None,self.url):
@@ -56,6 +65,17 @@ class Panel:
             session=self.tokens.get(auth[7:]) if auth.startswith("Bearer ") else None
             if not session or session[1]<=time.monotonic():
                 raise web.HTTPUnauthorized()
+            req["session_key"]=auth[7:]
+            now=time.monotonic()
+            self.rates={uid:hits for uid,hits in self.rates.items() if hits and hits[-1]>now-60}
+            hits=self.rates.setdefault(session[0],deque())
+            while hits and hits[0]<=now-60:
+                hits.popleft()
+            if len(hits)>=120:
+                raise web.HTTPTooManyRequests(text="Too many requests. Try again shortly.")
+            hits.append(now)
+            if req.path=="/api/logout":
+                return await handler(req)
             guild=self.bot.get_guild(self.bot.target.id)
             member=guild.get_member(session[0]) if guild else None
             if member is None or member.bot:
@@ -65,16 +85,18 @@ class Panel:
             except ValueError:
                 raise web.HTTPForbidden(text="Join the bot's voice channel.")
             req["member"],req["guild"]=member,guild
-        response=await handler(req)
-        response.headers.update({"Cache-Control":"no-store","X-Content-Type-Options":"nosniff","X-Frame-Options":"DENY","Content-Security-Policy":"default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"})
-        return response
+        return await handler(req)
     def app(self):
         app=web.Application(middlewares=[self.guard],client_max_size=8192)
         app.router.add_get("/",self.index)
         app.router.add_get("/api/state",self.state)
         app.router.add_get("/api/search",self.search)
         app.router.add_post("/api/action",self.action)
+        app.router.add_post("/api/logout",self.logout)
         return app
+    async def logout(self,req):
+        self.tokens.pop(req["session_key"],None)
+        return web.json_response({"message":"Session revoked."})
     async def start(self):
         self.runner=web.AppRunner(self.app(),access_log=None)
         await self.runner.setup()
@@ -88,6 +110,7 @@ class Panel:
             await self.runner.cleanup()
             self.runner=None
         self.tokens.clear()
+        self.rates.clear()
     async def index(self,req):
         return web.Response(text=Path(__file__).with_name("panel.html").read_text(encoding="utf-8"),content_type="text/html")
     async def state(self,req):

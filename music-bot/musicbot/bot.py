@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import shutil
 import random
+import sqlite3
 import time
 from collections import deque
 import dataclasses
@@ -175,6 +176,7 @@ class Player:
         if self.queue.current is not None:
             self.queue.pending.appendleft(self.queue.current)
             self.queue.current = None
+            self.queue.touch()
         self.paused_at = None
         self.idle_since = time.monotonic()
         self.refresh_cache()
@@ -188,8 +190,11 @@ class Player:
         if self.queue.current is not None:
             self.queue.pending.appendleft(self.queue.current)
         self.queue.pending.appendleft(prev)
+        self.queue.touch()
         self.going_back = True
-        if vc.is_playing() or vc.is_paused():
+        if isinstance(getattr(vc, "source", None), Clip):
+            self.start_next(vc)
+        elif vc.is_playing() or vc.is_paused():
             self.skipping = True
             vc.stop()
         else:
@@ -408,7 +413,8 @@ class MusicBot(discord.Client):
         await asyncio.to_thread(self.player.cache.start)
         try:
             await asyncio.to_thread(backup, [self.playlists.path, self.stats.path], self.state_file.with_name("backups"))
-        except OSError:
+            await asyncio.to_thread(self.social.backup, self.state_file.with_name("backups"))
+        except (OSError, sqlite3.Error):
             log.exception("Backup failed")
         self.restore_state()
         self.tree.add_command(self.music_commands, guild=self.target)
@@ -678,12 +684,12 @@ class MusicBot(discord.Client):
             return
         if member.bot or before.channel == after.channel:
             return
-        vc = member.guild.voice_client
-        connected = isinstance(vc, discord.VoiceClient) and vc.is_connected()
-        here = vc.channel if connected else None
-        joined = after.channel is not None and after.channel == here
-        left = before.channel is not None and before.channel == here
         async with self.player.lock:
+            vc = member.guild.voice_client
+            connected = isinstance(vc, discord.VoiceClient) and vc.is_connected()
+            here = vc.channel if connected else None
+            joined = after.channel is not None and after.channel == here
+            left = before.channel is not None and before.channel == here
             if connected and left and not self.people(here):
                 self.empty_since = time.monotonic()
                 if vc.is_playing():
@@ -701,12 +707,12 @@ class MusicBot(discord.Client):
                     log.info("Someone came back; resumed")
                 self.paused_for_empty = False
                 self.react("join", member)
-                await self.sound_commands.event(member, vc, "join")
+                await self.sound_commands.event(member, vc, "join", after.channel)
                 return
             if connected and left:
                 if self.player.queue.current is not None:
                     self.react("left_mid", member)
-                await self.sound_commands.event(member, vc, "exit")
+                await self.sound_commands.event(member, vc, "exit", before.channel)
                 return
             # Bot parked with a queue: come back when someone joins its old channel.
             if (not connected and after.channel is not None and after.channel.id == self.voice_channel_id
@@ -719,7 +725,7 @@ class MusicBot(discord.Client):
                 self.player.start_next(vc)
                 log.info("Rejoined for a returning listener; resumed queue")
                 self.react("join", member)
-                await self.sound_commands.event(member, vc, "join")
+                await self.sound_commands.event(member, vc, "join", after.channel)
 
     def react(self, kind, member):
         """Stumpy comments on people coming and going. Rate-limited; messages vanish after a while."""
@@ -968,7 +974,9 @@ class MusicCommands(app_commands.Group):
     async def jump(self, interaction: discord.Interaction, position: app_commands.Range[int, 1, 100]):
         def go(p, vc):
             track = p.queue.drop_before(position)
-            if isinstance(vc, discord.VoiceClient) and (vc.is_playing() or vc.is_paused()):
+            if isinstance(vc, discord.VoiceClient) and isinstance(vc.source, Clip):
+                p.start_next(vc)
+            elif isinstance(vc, discord.VoiceClient) and (vc.is_playing() or vc.is_paused()):
                 p.skipping = True
                 vc.stop()
             elif isinstance(vc, discord.VoiceClient) and vc.is_connected():
@@ -1062,8 +1070,11 @@ class MusicCommands(app_commands.Group):
                 vc.resume()
                 p.mark_resumed()
             elif action == "skip" and (vc.is_playing() or vc.is_paused()):
-                p.skipping = True
-                vc.stop()
+                if isinstance(vc.source, Clip):
+                    p.start_next(vc)
+                else:
+                    p.skipping = True
+                    vc.stop()
             elif action == "stop":
                 p.reset()
                 vc.stop()

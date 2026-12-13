@@ -1,8 +1,11 @@
 """Explicit clubhouse records. Never harvest messages or voice."""
-import json
+import asyncio
+import os
 import re
 import secrets
 import sqlite3
+import time
+from pathlib import Path
 from contextlib import contextmanager
 import discord
 from discord import app_commands
@@ -19,9 +22,13 @@ def roll(expression, randbelow=secrets.randbelow):
 
 class Store:
     def __init__(self,path):
-        self.path=path
+        self.path=Path(path)
     @contextmanager
     def db(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fd=os.open(self.path, os.O_CREAT | os.O_WRONLY, 0o600)
+        os.close(fd)
+        self.path.chmod(0o600)
         c=sqlite3.connect(self.path,timeout=2)
         try:
             c.executescript("""
@@ -34,6 +41,26 @@ class Store:
                 yield c
         finally:
             c.close()
+    def backup(self,directory):
+        """Consistent daily SQLite snapshot, including committed WAL contents."""
+        if not self.path.is_file():
+            return
+        day=Path(directory)/time.strftime("%Y-%m-%d")
+        day.mkdir(parents=True,exist_ok=True,mode=0o700)
+        target=day/self.path.name
+        if target.exists():
+            return
+        temporary=target.with_name(target.name+".tmp")
+        try:
+            fd=os.open(temporary,os.O_CREAT | os.O_WRONLY | os.O_TRUNC,0o600)
+            os.close(fd)
+            with self.db() as source:
+                with sqlite3.connect(temporary) as destination:
+                    source.backup(destination)
+            temporary.chmod(0o600)
+            temporary.replace(target)
+        finally:
+            temporary.unlink(missing_ok=True)
     def dice(self,g,u,expr):
         values,total=roll(expr)
         with self.db() as c:
@@ -88,17 +115,23 @@ class SocialCommands(app_commands.Group):
     async def interaction_check(self,i):
         return i.guild_id==self.bot.target.id
     async def reply(self,i,text):
-        await i.response.send_message(text[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+        sender=i.followup.send if i.response.is_done() else i.response.send_message
+        await sender(text[:1900],ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+    async def on_error(self,interaction,error):
+        await self.bot.music_commands.on_error(interaction,error)
+    async def call(self,i,method,*args):
+        await i.response.defer(ephemeral=True,thinking=True)
+        return await asyncio.to_thread(method,*args)
     @app_commands.command(description="Roll dice; explicitly requested rolls are saved")
     async def roll(self,interaction:discord.Interaction,expression:app_commands.Range[str,1,30]):
         try:
-            values,total=self.store.dice(interaction.guild_id,interaction.user.id,expression)
+            values,total=await self.call(interaction,self.store.dice,interaction.guild_id,interaction.user.id,expression)
             await self.reply(interaction,f"{expression}: {values} → **{total}**")
         except ValueError as e:
             await self.reply(interaction,str(e))
     @app_commands.command(description="View your roll history and statistics")
     async def rolls(self,interaction:discord.Interaction):
-        (n,lo,hi,avg),history=self.store.stats(interaction.guild_id,interaction.user.id)
+        (n,lo,hi,avg),history=await self.call(interaction,self.store.stats,interaction.guild_id,interaction.user.id)
         await self.reply(interaction,(f"{n} rolls · min {lo} · max {hi} · mean {avg:.2f}\n" if n else "No rolls.\n")+"\n".join(f"{e}: {t}" for e,t in history))
     @app_commands.command(description="Choose between comma-separated options or flip a coin")
     async def choose(self,interaction:discord.Interaction,options:app_commands.Range[str,1,500]="heads,tails"):
@@ -107,35 +140,37 @@ class SocialCommands(app_commands.Group):
     @app_commands.command(description="Create or adjust a shared counter")
     async def count(self,interaction:discord.Interaction,name:app_commands.Range[str,1,40],delta:app_commands.Range[int,-100000,100000]=1):
         try:
-            value=self.store.count(interaction.guild_id,name,delta)
+            value=await self.call(interaction,self.store.count,interaction.guild_id,name,delta)
             await self.reply(interaction,f"{name}: **{value}**")
         except ValueError as e:
             await self.reply(interaction,str(e))
     @app_commands.command(description="List shared counters")
     async def counters(self,interaction:discord.Interaction):
-        await self.reply(interaction,"\n".join(f"{n}: {v}" for n,v in self.store.counters(interaction.guild_id)) or "No counters.")
+        rows=await self.call(interaction,self.store.counters,interaction.guild_id)
+        await self.reply(interaction,"\n".join(f"{n}: {v}" for n,v in rows) or "No counters.")
     @app_commands.command(description="Save a group record, visible to other server members")
     @app_commands.choices(kind=[app_commands.Choice(name=k,value=k) for k in ("quote","note","prediction","link")])
     async def save(self,interaction:discord.Interaction,kind:str,text:app_commands.Range[str,1,500]):
         try:
-            n=self.store.save(interaction.guild_id,interaction.user.id,kind,text)
+            n=await self.call(interaction,self.store.save,interaction.guild_id,interaction.user.id,kind,text)
             await self.reply(interaction,f"Recorded {kind} #{n} for posterity.")
         except ValueError as e:
             await self.reply(interaction,str(e))
     @app_commands.command(description="Find explicitly saved records")
     @app_commands.choices(kind=[app_commands.Choice(name=k,value=k) for k in ("quote","note","prediction","link")])
     async def recall(self,interaction:discord.Interaction,kind:str,query:app_commands.Range[str,1,100]|None=None):
-        rows=self.store.recall(interaction.guild_id,kind,query or "")
+        rows=await self.call(interaction,self.store.recall,interaction.guild_id,kind,query or "")
         await self.reply(interaction,"\n".join(f"#{n} {body[:250]}"+(f" — {out[:100]}" if out else "") for n,body,out in rows) or "Nothing found.")
     @app_commands.command(description="Resolve your own prediction")
     async def resolve(self,interaction:discord.Interaction,number:int,outcome:app_commands.Range[str,1,200]):
-        ok=self.store.resolve(interaction.guild_id,interaction.user.id,number,outcome)
+        ok=await self.call(interaction,self.store.resolve,interaction.guild_id,interaction.user.id,number,outcome)
         await self.reply(interaction,"Resolved." if ok else "No unresolved prediction of yours.")
     @app_commands.command(description="Delete a record you saved")
     async def remove(self,interaction:discord.Interaction,number:int):
-        await self.reply(interaction,"Deleted." if self.store.remove(interaction.guild_id,interaction.user.id,number) else "No matching record of yours.")
+        ok=await self.call(interaction,self.store.remove,interaction.guild_id,interaction.user.id,number)
+        await self.reply(interaction,"Deleted." if ok else "No matching record of yours.")
     @app_commands.command(description="Delete your saved records, roll history and sound preferences")
     async def forget(self,interaction:discord.Interaction,confirm:bool=False):
         if confirm:
-            self.store.forget(interaction.guild_id,interaction.user.id)
+            await self.call(interaction,self.store.forget,interaction.guild_id,interaction.user.id)
         await self.reply(interaction,"Deleted your records and preferences; shared counters remain." if confirm else "Use confirm=true to delete your records and preferences.")
