@@ -1,6 +1,13 @@
 # Clubhouse — product vision and development roadmap
 
-Status: **Proposed, not implemented** | Recorded: 2026-12-07
+Status: **Core release implemented in PR #9; deployment pending** | Recorded: 2026-12-07
+
+The first release covers shared player controls, a private loopback dashboard,
+bounded sound effects with opt-in entrances/exits, and explicit SQLite social
+records. It does not complete every phase below. See the
+[release checks and update steps](clubhouse-release.md) for verified scope,
+remaining live checks and rollback. The rest of this document retains the
+longer-term product direction.
 
 ## 1. Objective and scope
 

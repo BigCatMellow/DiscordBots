@@ -1,4 +1,4 @@
-# Discord Music Bot v0.1
+# Discord Music Bot and Clubhouse
 
 A single-server, self-hosted Discord music bot for Linux Mint 22.x / Python 3.12.
 Uses discord.py 2.7.1 (DAVE voice encryption support) and FFmpeg, no Java or
@@ -79,7 +79,8 @@ voice playback needs a real token and a manual smoke test.
    scopes; grant View Channels, Send Messages, Connect and Speak. Do not grant
    Administrator. Install it into your intended Discord server.
 4. Enable Developer Mode in Discord settings and copy your server ID.
-   No privileged intents are required. Allow outbound HTTPS and voice UDP;
+   Message Content Intent is optional for typed requests; slash commands and
+   voice do not require privileged intents. Allow outbound HTTPS and voice UDP;
    no router port forwarding is needed.
 
 ## 2. Install on Linux Mint
@@ -165,3 +166,47 @@ arbitrary FFmpeg input to Discord users.
 3. Evaluate permitted online music source adapters, with reliability and
    platform restrictions documented before enabling them.
 4. Consider Lavalink if multi-guild playback or heavier audio features justify it.
+
+## Clubhouse core (first implementation)
+
+- `/club roll 2d6+3`, `/club rolls`, `/club choose`, `/club count`,
+  `/club counters`, `/club save`, `/club recall`, `/club resolve`, `/club remove`.
+  Explicit records (quote, note, link, prediction) are shared with guild members.
+  Do not save private material. `/club forget confirm:true` deletes your
+  saved records, roll history and sound preferences; shared counters remain.
+- `/sound list`, `/sound play fanfare`, `/sound personal Entrance fanfare`.
+  Select Exit instead for departure sounds, or name off to disable.
+  An original synthesized fanfare is included. Operator-managed authorized
+  PCM WAV clips (48 kHz, stereo, 16-bit, max eight seconds) go in sounds/
+  beside STATE_FILE. No uploads. Effects overlay music with fixed ducking.
+  Paused music refuses effects; track transitions can interrupt them.
+  Entrances only play when the bot is connected in that voice channel;
+  empty channels, reconnect spam and overlapping effects are suppressed.
+- New records are stored in clubhouse.sqlite3 beside STATE_FILE with private
+  file permissions. The daily restart also snapshots this database alongside
+  playlists/stats (14 daily backups kept). Snapshots use SQLite backup, so
+  committed data is consistent. Database operations run outside the Discord
+  event loop. Existing music JSON is unchanged.
+
+### Local web dashboard (optional)
+
+Set CLUBHOUSE_PANEL=1 in .env, optionally CLUBHOUSE_PORT=8765, and restart.
+Join voice and run /panel; open http://127.0.0.1:8765 on the server or via
+an already-authorized SSH tunnel and paste the private session code.
+The code expires after one hour, is replaced when reissued, is revoked by
+Disconnect, and is not in the URL or browser storage. The panel uses the
+existing queue and player with two-second state refresh, search, requests, controls, queue edits and sound buttons.
+Every API call checks the requesting member's guild/voice state; mutations
+recheck voice permissions under the player lock. Queue edits reject stale
+revisions, including changes involving duplicate tracks. API requests are
+limited to 120 per minute per member and one concurrent mutation per member.
+The dashboard is off by default and binds only loopback. Do not expose it
+through public forwarding, a reverse proxy or a tunnel to the internet.
+OAuth2 and reviewed remote access are future work.
+
+Not implemented: web social editing, reminders/polls, AI catch-up, voice
+recording, advanced audio mixing, uploads, private previews and other
+roadmap items. No passive conversation archive. Live Discord audible
+playback and restart smoke tests still require the operator. See
+[release checks and update steps](../docs/clubhouse-release.md) and the
+[roadmap](../docs/clubhouse-roadmap.md).
